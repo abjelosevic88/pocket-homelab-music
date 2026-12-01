@@ -19,6 +19,13 @@ import (
 // tokens are Pocket Move links acting for ana@ or ben@.
 func moveServer(t *testing.T) (map[string]string, http.Handler) {
 	t.Helper()
+	_, tok, h := moveServerOf(t)
+	return tok, h
+}
+
+// moveServerOf is moveServer with the server itself (to seed its store).
+func moveServerOf(t *testing.T) (*Server, map[string]string, http.Handler) {
+	t.Helper()
 	coreSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		if r.URL.Path != "/api/v1/auth/introspect" {
@@ -34,13 +41,13 @@ func moveServer(t *testing.T) (map[string]string, http.Handler) {
 			io.WriteString(w, `{"active":false}`)
 			return
 		}
-		scope := map[string]string{"export": core.ScopeMoveExport, "import": core.ScopeMoveImport, "read": "listening:read"}[parts[1]]
+		scope := map[string]string{"export": core.ScopeMoveExport, "import": core.ScopeMoveImport, "read": "listening:read", "records": core.ScopeRecords}[parts[1]]
 		email := parts[0] + "@example.com"
 		fmt.Fprintf(w, `{"active":true,"kind":"delegated","scope":%q,"audience":"music","user":{"id":1,"sub":%q,"email":%q,"name":%q,"role":"member"},"app":{"id":7,"slug":"move","name":"Pocket Move"}}`, scope, email, email, parts[0])
 	}))
 	t.Cleanup(coreSrv.Close)
-	_, _, tok, h := testServer(t, func(c *config.Config) { c.CoreURL = coreSrv.URL })
-	return tok, h
+	s, _, tok, h := testServer(t, func(c *config.Config) { c.CoreURL = coreSrv.URL })
+	return s, tok, h
 }
 
 func rawCall(t *testing.T, h http.Handler, tok, method, path, ctype string, body []byte) (int, []byte) {

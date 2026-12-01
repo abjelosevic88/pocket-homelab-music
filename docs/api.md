@@ -166,6 +166,18 @@ A person signed in here can call the same routes. None of them plays a song, rec
 | `GET /pocket/day/{YYYY-MM-DD}?tz=<IANA zone>` | The songs listened to that day, each once: `{"date","summary","items":[{"id","time","title","sub","minutes","qty","url","image"}],"metrics"}` — `time` is the first play, `minutes` the time the song got, `qty` its plays, `sub` the artist. The minutes add up to the day's listening; past 199 songs the rest share one last line. Read from the plays kept here, never from the music server |
 | `GET /pocket/widget` | What plays now (when a device reported it here) or the last song played, the five songs played last and today's and the last seven days' listening: `{"line","metrics","items":[{"id","title","detail","url"}],"url"}`. Read from the plays kept here |
 
+## Listed fields for analysis (`pocket:records`)
+
+Pocket Insights (or another reader that only analyses) reads `GET /api/v1/pocket/records` with its own scope `pocket:records` (Pocket Core, `docs/records.md`), as the person the link acts for, cut down in the app to these fields:
+
+| Kind | Fields |
+|---|---|
+| `listen` | `id`, `song_id`, `title`, `artist`, `artist_id`, `album`, `album_id`, `genre`, `duration` (seconds), `played_at`, `ms_played`, `source`, `created_at` |
+| `favourite` (loved songs) | `id` (the song), `title`, `artist`, `artist_id`, `album`, `album_id`, `genre`, `year`, `duration`, `starred_at`, `rating` |
+| `playlist` (smart playlists) | `id`, `name`, `song_count`, `duration`, `refreshed_at`, `created_at`, `updated_at` |
+
+Never the device, file paths, lyrics, or a playlist's description or rules. `meta` carries `app` (`pocket-music`), `version` and the contract version `schema_version` (`1`). The scope opens this route only; it does not open the export, and `move:export` does not open this route.
+
 ## Homepage widget
 
 ```yaml

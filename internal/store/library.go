@@ -782,3 +782,21 @@ func (s *Store) LibraryTotals(ctx context.Context, uid int64) map[string]int64 {
 	out["starred"] = n
 	return out
 }
+
+// StarredSongs lists the songs a person loved (starred), newest first.
+func (s *Store) StarredSongs(ctx context.Context, uid int64) ([]Song, error) {
+	rows, err := s.DB.QueryContext(ctx, `SELECT `+songCols+` FROM songs WHERE user_id = ? AND starred_at <> '' ORDER BY starred_at DESC`, uid)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Song{}
+	for rows.Next() {
+		so, err := scanSong(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, so)
+	}
+	return out, rows.Err()
+}
