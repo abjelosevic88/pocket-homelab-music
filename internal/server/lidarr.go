@@ -309,13 +309,26 @@ func (s *Server) handleDiscography(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"in_lidarr": false, "albums": []discAlbum{}, "mbid": a.MBID})
 		return
 	}
-	var albums []lidarrAlbum
-	if err := l.do(ctx, http.MethodGet, "/album?artistId="+strconv.FormatInt(la.ID, 10), nil, &albums); err != nil {
+	out, err := s.discography(ctx, uid, l, la, a.ID)
+	if err != nil {
 		writeErr(w, http.StatusBadGateway, err.Error())
 		return
 	}
-	own, appears, _ := s.store.ArtistAlbums(ctx, uid, a.ID)
+	writeJSON(w, http.StatusOK, map[string]any{"in_lidarr": true, "artist": map[string]any{"id": la.ID, "name": la.ArtistName, "foreign_id": la.ForeignArtistID, "monitored": la.Monitored}, "albums": out})
+}
+
+// discography is a Lidarr artist's albums matched to the person's library
+// (libArtistID, the artist in the library, may be empty), studio albums first, newest first.
+func (s *Server) discography(ctx context.Context, uid int64, l *lidarr, la *lidarrArtist, libArtistID string) ([]discAlbum, error) {
+	var albums []lidarrAlbum
+	if err := l.do(ctx, http.MethodGet, "/album?artistId="+strconv.FormatInt(la.ID, 10), nil, &albums); err != nil {
+		return nil, err
+	}
 	lib := map[string]string{}
+	var own, appears []store.Album
+	if libArtistID != "" {
+		own, appears, _ = s.store.ArtistAlbums(ctx, uid, libArtistID)
+	}
 	for _, al := range append(own, appears...) {
 		lib[store.MatchKey(al.Name)] = al.ID
 		if al.MBID != "" {
@@ -362,7 +375,7 @@ func (s *Server) handleDiscography(w http.ResponseWriter, r *http.Request) {
 		}
 		return out[i].Year > out[j].Year
 	})
-	writeJSON(w, http.StatusOK, map[string]any{"in_lidarr": true, "artist": map[string]any{"id": la.ID, "name": la.ArtistName, "monitored": la.Monitored}, "albums": out})
+	return out, nil
 }
 
 // handleLidarrSearch looks up artists and albums (MusicBrainz through Lidarr) to request.
@@ -510,39 +523,9 @@ func (s *Server) ensureLidarrAlbum(ctx context.Context, l *lidarr, artistMBID, a
 		return nil, err
 	}
 	if la == nil {
-		// add the artist with Lidarr's first quality / metadata profile and root folder, monitoring nothing
-		var qps, mps []struct {
-			ID int64 `json:"id"`
-		}
-		var roots []struct {
-			Path                     string `json:"path"`
-			DefaultQualityProfileID  int64  `json:"defaultQualityProfileId"`
-			DefaultMetadataProfileID int64  `json:"defaultMetadataProfileId"`
-		}
-		if err := l.do(ctx, http.MethodGet, "/rootfolder", nil, &roots); err != nil || len(roots) == 0 {
-			return nil, errors.New("Lidarr has no root folder to put music in")
-		}
-		_ = l.do(ctx, http.MethodGet, "/qualityprofile", nil, &qps)
-		_ = l.do(ctx, http.MethodGet, "/metadataprofile", nil, &mps)
-		qp, mp := roots[0].DefaultQualityProfileID, roots[0].DefaultMetadataProfileID
-		if qp == 0 && len(qps) > 0 {
-			qp = qps[0].ID
-		}
-		if mp == 0 && len(mps) > 0 {
-			mp = mps[0].ID
-		}
-		var lookup []lidarrArtist
-		if err := l.do(ctx, http.MethodGet, "/artist/lookup?term="+url.QueryEscape("lidarr:"+artistMBID), nil, &lookup); err != nil || len(lookup) == 0 {
-			return nil, errors.New("Lidarr could not find that artist on MusicBrainz")
-		}
-		body := map[string]any{"artistName": lookup[0].ArtistName, "foreignArtistId": artistMBID, "qualityProfileId": qp, "metadataProfileId": mp,
-			"rootFolderPath": roots[0].Path, "monitored": true, "monitorNewItems": "none", "addOptions": map[string]any{"monitor": "none", "searchForMissingAlbums": false}}
-		var added lidarrArtist
-		if err := l.do(ctx, http.MethodPost, "/artist", body, &added); err != nil {
+		if la, err = s.addLidarrArtist(ctx, l, artistMBID, "none"); err != nil {
 			return nil, err
 		}
-		_ = s.store.CacheDelete(ctx, "lidarr-artists:"+l.base)
-		la = &added
 	}
 	// a freshly added artist's albums arrive while Lidarr refreshes it
 	for i := 0; i < 20; i++ {
@@ -555,11 +538,235 @@ func (s *Server) ensureLidarrAlbum(ctx context.Context, l *lidarr, artistMBID, a
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()
-		case <-time.After(3 * time.Second):
+		case <-time.After(lidarrPoll):
 		}
 	}
 	return nil, errors.New("Lidarr added the artist but does not list that album (its metadata profile may hide singles, live albums or compilations)")
 }
+
+// addLidarrArtist adds an artist (MusicBrainz id) with Lidarr's first root folder and its default quality and
+// metadata profiles, monitoring none of the albums it lists now; monitorNew ("none", "all") is for albums that come later.
+func (s *Server) addLidarrArtist(ctx context.Context, l *lidarr, artistMBID, monitorNew string) (*lidarrArtist, error) {
+	var qps, mps []struct {
+		ID int64 `json:"id"`
+	}
+	var roots []struct {
+		Path                     string `json:"path"`
+		DefaultQualityProfileID  int64  `json:"defaultQualityProfileId"`
+		DefaultMetadataProfileID int64  `json:"defaultMetadataProfileId"`
+	}
+	if err := l.do(ctx, http.MethodGet, "/rootfolder", nil, &roots); err != nil || len(roots) == 0 {
+		return nil, errors.New("Lidarr has no root folder to put music in")
+	}
+	_ = l.do(ctx, http.MethodGet, "/qualityprofile", nil, &qps)
+	_ = l.do(ctx, http.MethodGet, "/metadataprofile", nil, &mps)
+	qp, mp := roots[0].DefaultQualityProfileID, roots[0].DefaultMetadataProfileID
+	if qp == 0 && len(qps) > 0 {
+		qp = qps[0].ID
+	}
+	if mp == 0 && len(mps) > 0 {
+		mp = mps[0].ID
+	}
+	var lookup []lidarrArtist
+	if err := l.do(ctx, http.MethodGet, "/artist/lookup?term="+url.QueryEscape("lidarr:"+artistMBID), nil, &lookup); err != nil || len(lookup) == 0 {
+		return nil, errors.New("Lidarr could not find that artist on MusicBrainz")
+	}
+	body := map[string]any{"artistName": lookup[0].ArtistName, "foreignArtistId": artistMBID, "qualityProfileId": qp, "metadataProfileId": mp,
+		"rootFolderPath": roots[0].Path, "monitored": true, "monitorNewItems": monitorNew, "addOptions": map[string]any{"monitor": "none", "searchForMissingAlbums": false}}
+	var added lidarrArtist
+	if err := l.do(ctx, http.MethodPost, "/artist", body, &added); err != nil {
+		return nil, err
+	}
+	_ = s.store.CacheDelete(ctx, "lidarr-artists:"+l.base)
+	return &added, nil
+}
+
+// handleRequestArtist asks Lidarr for an artist's whole discography: the artist is added (or kept) monitored,
+// following albums that come out later, and every album Lidarr lists that isn't in the library is monitored and
+// searched — studio albums only unless "secondary" (live, compilations, remixes…). Each becomes a request, so
+// the person hears when it arrives. The artist is the one in the library (artist_id) or from MusicBrainz
+// (foreign_id, or a name Lidarr looks up).
+func (s *Server) handleRequestArtist(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	u := userFrom(ctx)
+	uid := actorID(ctx)
+	var in struct {
+		ArtistID  string `json:"artist_id"`
+		ForeignID string `json:"foreign_id"`
+		Name      string `json:"name"`
+		Secondary bool   `json:"secondary"`
+	}
+	if err := decode(r, &in); err != nil || (in.ArtistID == "" && in.ForeignID == "" && strings.TrimSpace(in.Name) == "") {
+		writeErr(w, http.StatusBadRequest, "say which artist (artist_id, foreign_id or name)")
+		return
+	}
+	libID := ""
+	if in.ArtistID != "" {
+		a, err := s.store.GetArtist(ctx, uid, in.ArtistID)
+		if err != nil {
+			s.fail(w, err, "artist")
+			return
+		}
+		libID, in.Name = a.ID, a.Name
+		if in.ForeignID == "" {
+			in.ForeignID = a.MBID
+		}
+	} else {
+		libID = s.libraryArtistID(ctx, uid, in.Name)
+	}
+	l := s.lidarrReq(w, r)
+	if l == nil {
+		return
+	}
+	la, err := s.findLidarrArtist(ctx, l, in.ForeignID, in.Name)
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	if la == nil {
+		mbid := in.ForeignID
+		if mbid == "" {
+			if mbid, err = lookupArtistMBID(ctx, l, in.Name); err != nil {
+				writeErr(w, http.StatusBadGateway, err.Error())
+				return
+			}
+		}
+		if la, err = s.addLidarrArtist(ctx, l, mbid, "all"); err == nil {
+			err = waitLidarrAlbums(ctx, l, la.ID)
+		}
+	} else {
+		err = s.followLidarrArtist(ctx, l, la.ID)
+	}
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	disc, err := s.discography(ctx, uid, l, la, libID)
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	var monitor, search []int64
+	var wanted []discAlbum
+	have, upcoming := 0, 0
+	for _, d := range disc {
+		if d.Secondary && !in.Secondary {
+			continue
+		}
+		switch d.State {
+		case "have", "downloading":
+			have++
+		case "upcoming": // monitored, so Lidarr grabs it when it comes out
+			monitor = append(monitor, d.LidarrID)
+			upcoming++
+		default: // missing, partial, requested
+			monitor = append(monitor, d.LidarrID)
+			search = append(search, d.LidarrID)
+			wanted = append(wanted, d)
+		}
+	}
+	if len(monitor) > 0 {
+		if err := l.do(ctx, http.MethodPut, "/album/monitor", map[string]any{"albumIds": monitor, "monitored": true}, nil); err != nil {
+			writeErr(w, http.StatusBadGateway, err.Error())
+			return
+		}
+	}
+	if len(search) > 0 {
+		if err := l.do(ctx, http.MethodPost, "/command", map[string]any{"name": "AlbumSearch", "albumIds": search}, nil); err != nil {
+			writeErr(w, http.StatusBadGateway, err.Error())
+			return
+		}
+	}
+	rqs := []store.Request{}
+	var ids []int64
+	for _, d := range wanted {
+		rq := store.Request{Artist: la.ArtistName, Album: d.Title, Year: d.Year, ArtistMBID: la.ForeignArtistID, AlbumMBID: d.ForeignID, LidarrAlbumID: d.LidarrID, CoverURL: d.Cover}
+		if err := s.store.AddRequest(ctx, u.ID, &rq); err != nil {
+			s.fail(w, err, "save request")
+			return
+		}
+		rqs = append(rqs, rq)
+		ids = append(ids, rq.ID)
+	}
+	if len(ids) > 0 {
+		s.liveRequests(u.ID, "added", ids...)
+		s.publish(ctx, u, "music.artist_requested", fmt.Sprintf("%s — %d albums", la.ArtistName, len(ids)), map[string]any{"artist": la.ArtistName, "albums": len(ids)})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"artist": la.ArtistName, "requested": len(ids), "upcoming": upcoming, "have": have, "requests": rqs})
+}
+
+// libraryArtistID is the artist in the person's library with that name, if there is one.
+func (s *Server) libraryArtistID(ctx context.Context, uid int64, name string) string {
+	if hits, _ := s.store.Search(ctx, uid, name, "artist", 3); len(hits) > 0 {
+		if a, err := s.store.GetArtist(ctx, uid, hits[0].ID); err == nil && store.MatchKey(a.Name) == store.MatchKey(name) {
+			return a.ID
+		}
+	}
+	return ""
+}
+
+// lookupArtistMBID finds an artist by name on MusicBrainz through Lidarr (the same name, not the closest one).
+func lookupArtistMBID(ctx context.Context, l *lidarr, name string) (string, error) {
+	var found []lidarrArtist
+	if err := l.do(ctx, http.MethodGet, "/artist/lookup?term="+url.QueryEscape(name), nil, &found); err != nil {
+		return "", err
+	}
+	for _, a := range found {
+		if store.MatchKey(a.ArtistName) == store.MatchKey(name) && a.ForeignArtistID != "" {
+			return a.ForeignArtistID, nil
+		}
+	}
+	return "", fmt.Errorf("Lidarr could not find “%s” on MusicBrainz", name)
+}
+
+// followLidarrArtist keeps an artist already in Lidarr monitored, with the albums that come out later monitored too.
+func (s *Server) followLidarrArtist(ctx context.Context, l *lidarr, id int64) error {
+	path := "/artist/" + strconv.FormatInt(id, 10)
+	var a map[string]any
+	if err := l.do(ctx, http.MethodGet, path, nil, &a); err != nil {
+		return err
+	}
+	if a["monitored"] == true && a["monitorNewItems"] == "all" {
+		return nil
+	}
+	a["monitored"], a["monitorNewItems"] = true, "all"
+	if err := l.do(ctx, http.MethodPut, path, a, nil); err != nil {
+		return err
+	}
+	_ = s.store.CacheDelete(ctx, "lidarr-artists:"+l.base)
+	return nil
+}
+
+// waitLidarrAlbums waits for a freshly added artist's albums, which arrive while Lidarr refreshes it
+// (until the list stops growing, at most a minute).
+func waitLidarrAlbums(ctx context.Context, l *lidarr, artistID int64) error {
+	prev := -1
+	for i := 0; i < 20; i++ {
+		var albums []lidarrAlbum
+		err := l.do(ctx, http.MethodGet, "/album?artistId="+strconv.FormatInt(artistID, 10), nil, &albums)
+		if err == nil && len(albums) > 0 && len(albums) == prev {
+			return nil
+		}
+		if err == nil {
+			prev = len(albums)
+		}
+		if i == 0 {
+			_ = l.do(ctx, http.MethodPost, "/command", map[string]any{"name": "RefreshArtist", "artistId": artistID}, nil)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(lidarrPoll):
+		}
+	}
+	if prev > 0 {
+		return nil
+	}
+	return errors.New("Lidarr added the artist but lists no albums for it yet (its metadata profile may hide them); try again in a minute")
+}
+
+// lidarrPoll is how often a freshly added artist's albums are looked at again (shorter in tests).
+var lidarrPoll = 3 * time.Second
 
 func (s *Server) handleRequests(w http.ResponseWriter, r *http.Request) {
 	rs, err := s.store.Requests(r.Context(), actorID(r.Context()), false)

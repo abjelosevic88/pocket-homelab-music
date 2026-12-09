@@ -99,6 +99,7 @@ three minutes:
 | `GET /lidarr/status` | Whether your Lidarr connection works |
 | `GET /lidarr/search?q=` | Artists and albums from MusicBrainz (through Lidarr), marked when already in the library |
 | `POST /requests {"lidarr_id"}` or `{"foreign_id","artist_foreign_id","artist","title"}` | Monitor and search an album (adding its artist, monitoring nothing else, when needed) |
+| `POST /requests/artist {"artist_id"}` or `{"foreign_id","name"}` (`"secondary": true` for live albums, compilations…) | The whole discography: the artist is added (or kept) monitored, following albums that come out later, and every album not in the library is monitored and searched, each a request. Answers `artist`, `requested`, `upcoming`, `have`, `requests` |
 | `GET /requests` · `DELETE /requests/{id}` | Your requests: requested, downloading, arrived, failed |
 | `GET /link-downloads` | Admins: downloads from links (`items`), whether they work here (`ready`, `detail`) and the folders (`roots`: ambient, music) |
 | `POST /link-downloads/inspect {"url"}` | Admins: what a link holds and how it would be filed (`artist`, `album`, `year`, `tracks`, `before` = folders it went into already) |
@@ -163,7 +164,7 @@ Other Pocket apps may act for a person (who allows it in Pocket Core) with these
 - `pocket:search`, `pocket:day`, `pocket:widget` — each opens its one route below, for reading, and nothing else.
 
 Events published on the Core bus (each with `user_email`): `music.loved`, `music.playlist_created`,
-`music.album_requested`, `music.album_arrived`, `music.mix_made`.
+`music.album_requested`, `music.artist_requested`, `music.album_arrived`, `music.mix_made`.
 
 ### For Pocket Search, Pocket Day and Pocket Hub
 

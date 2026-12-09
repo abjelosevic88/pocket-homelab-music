@@ -149,6 +149,7 @@ func (s *Server) Router() http.Handler {
 				r.Get("/releases", s.handleReleases)
 				r.Get("/requests", s.handleRequests)
 				r.Post("/requests", s.handleRequestAlbum)
+				r.Post("/requests/artist", s.handleRequestArtist)
 				r.Delete("/requests/{id}", s.handleDeleteRequest)
 				r.Get("/link-downloads", s.handleLinkDownloads)
 				r.Post("/link-downloads", s.handleLinkCreate)

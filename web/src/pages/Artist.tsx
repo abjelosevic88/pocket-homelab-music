@@ -88,10 +88,26 @@ function Discography({ artistId }: { artistId: string }) {
   const [off, setOff] = useState('')
   const [show, setShow] = useState<'missing' | 'all'>('missing')
   const [busy, setBusy] = useState(0)
+  const [all, setAll] = useState(false)
   const load = () => api.get<{ in_lidarr: boolean; albums: DiscAlbum[] }>(`${V1}/artists/${artistId}/discography`).then(setD).catch(e => { if (e instanceof ApiError && e.data.code === 'lidarr_off') setOff(e.message); else setOff('') })
   useEffect(() => { setD(null); setOff(''); load() }, [artistId]) // eslint-disable-line react-hooks/exhaustive-deps
-  if (off || !d || !d.in_lidarr) return null
+  const getAll = async () => {
+    setAll(true)
+    try {
+      const r = await api.post<{ requested: number; upcoming: number }>(`${V1}/requests/artist`, { artist_id: artistId })
+      toast(r.requested ? `Lidarr is looking for ${r.requested} ${r.requested === 1 ? 'album' : 'albums'}${r.upcoming ? `, and ${r.upcoming} more when ${r.upcoming === 1 ? 'it comes' : 'they come'} out` : ''}` : 'You have every studio album; Lidarr gets new ones when they come out')
+      await load()
+    } catch (e) { toast(errMsg(e), 'err') } finally { setAll(false) }
+  }
+  const getAllButton = (label: string) => <button type="button" className="btn sm primary" onClick={getAll} disabled={all} title="Lidarr monitors the artist, searches for every studio album you don't have and gets new ones when they come out">{all ? <Spinner /> : <Icon name="download" size={13} />}{label}</button>
+  if (off || !d) return null
+  if (!d.in_lidarr) return (
+    <section className="section">
+      <div className="section-head"><h2>Discography</h2><span className="muted small">This artist isn't in Lidarr yet</span><span className="spacer" />{getAllButton('Get every album')}</div>
+    </section>
+  )
   const missing = d.albums.filter(x => !x.secondary && x.state !== 'have')
+  const gettable = missing.filter(x => x.state === 'missing' || x.state === 'partial').length
   const shown = show === 'missing' ? missing : d.albums
   if (!d.albums.length) return null
   const request = async (x: DiscAlbum) => {
@@ -104,6 +120,7 @@ function Discography({ artistId }: { artistId: string }) {
         <h2>Discography</h2>
         <span className="muted small">{d.albums.filter(x => x.state === 'have').length} of {d.albums.filter(x => !x.secondary).length} studio releases in your library · from Lidarr</span>
         <span className="spacer" />
+        {gettable > 1 && getAllButton(`Get all ${gettable}`)}
         <Segmented size="sm" value={show} onChange={setShow} options={[{ value: 'missing', label: `Missing (${missing.length})` }, { value: 'all', label: 'Everything' }]} />
       </div>
       {shown.length === 0 ? <p className="muted">You have every studio album.</p> : (

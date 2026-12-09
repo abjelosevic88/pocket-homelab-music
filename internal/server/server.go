@@ -289,7 +289,7 @@ func (s *Server) coreLoop(ctx context.Context) {
 }
 
 // eventTopics are what Music publishes on the Core bus.
-var eventTopics = []string{"music.loved", "music.playlist_created", "music.album_requested", "music.album_arrived", "music.mix_made"}
+var eventTopics = []string{"music.loved", "music.playlist_created", "music.album_requested", "music.artist_requested", "music.album_arrived", "music.mix_made"}
 
 func (s *Server) registerWithCore(ctx context.Context) error {
 	m := core.Manifest{

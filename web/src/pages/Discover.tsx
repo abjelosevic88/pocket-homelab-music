@@ -99,6 +99,13 @@ export function Requests() {
       toast(`Lidarr is looking for “${a.title}”`); load()
     } catch (e) { toast(errMsg(e), 'err') } finally { setBusy('') }
   }
+  const requestArtist = async (a: SearchRes['artists'][0]) => {
+    setBusy(a.foreign_id)
+    try {
+      const r = await api.post<{ requested: number; upcoming: number }>(`${V1}/requests/artist`, { foreign_id: a.foreign_id, name: a.name })
+      toast(r.requested ? `Lidarr is looking for ${r.requested} ${r.requested === 1 ? 'album' : 'albums'} by ${a.name}` : `You have every ${a.name} studio album; Lidarr gets new ones when they come out`); load()
+    } catch (e) { toast(errMsg(e), 'err') } finally { setBusy('') }
+  }
   if (off && !reqs?.length && !admin) return <LidarrOff message={off} />
   const open = (reqs || []).filter(r => r.state === 'requested' || r.state === 'downloading')
   const done = (reqs || []).filter(r => r.state === 'arrived' || r.state === 'failed')
@@ -115,6 +122,13 @@ export function Requests() {
         {res && (
           <div className="find-results">
             {res.albums.length === 0 && res.artists.length === 0 && <p className="muted">Nothing found.</p>}
+            {res.artists.slice(0, 3).map(a => (
+              <div key={a.foreign_id} className="find-row">
+                <Cover src={a.image} size={52} label={a.name} round />
+                <div className="grow"><div className="ellipsis"><b>{a.library_id ? <Link to={`/artists/${a.library_id}`}>{a.name}</Link> : a.name}</b></div><div className="muted small ellipsis">Artist · every studio album you don't have, and new ones when they come out</div></div>
+                <button type="button" className="btn sm primary" disabled={busy === a.foreign_id} onClick={() => requestArtist(a)}>{busy === a.foreign_id ? <Spinner /> : <Icon name="download" size={13} />}Get every album</button>
+              </div>
+            ))}
             {res.albums.map(a => (
               <div key={a.foreign_id} className="find-row">
                 <Cover src={a.cover} size={52} label={a.title} />
@@ -123,7 +137,6 @@ export function Requests() {
                   : <button type="button" className="btn sm primary" disabled={busy === a.foreign_id} onClick={() => request(a)}>{busy === a.foreign_id ? <Spinner /> : <Icon name="download" size={13} />}Get it</button>}
               </div>
             ))}
-            {res.artists.length > 0 && <p className="muted small mt-s">Artists: {res.artists.map((a, i) => <span key={a.foreign_id}>{i ? ', ' : ''}{a.library_id ? <Link to={`/artists/${a.library_id}`}>{a.name}</Link> : a.name}</span>)} — search for an album title to request it.</p>}
           </div>
         )}
       </section>}
