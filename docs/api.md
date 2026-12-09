@@ -8,6 +8,17 @@ people's ids answer 404. Times are UTC RFC 3339; `?tz=<minutes east of UTC>` set
 A person without a working music-server connection gets `409 {"code":"not_connected","error":"…"}` from anything
 that needs the server.
 
+## The iPhone and Mac apps
+
+They sign in in the browser: the app opens `/app-signin?challenge=<PKCE S256>&device=<name>` in the system's sign-in
+sheet (Safari on iPhone, the default browser on the Mac — the Pocket Core session and passkeys are there). Signed in,
+the person allows the app; the browser goes to `pocketmusic://signed-in?code=…` and the app trades the code within
+three minutes:
+
+| | |
+|---|---|
+| `POST /auth/app/exchange {"code","verifier"}` | `{"token","info"}` — the app's own API token ("Pocket Music app · <device>"), revoked under Settings → API & shortcuts |
+
 ## Library
 
 | | |

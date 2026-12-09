@@ -35,6 +35,10 @@ func (s *Server) Router() http.Handler {
 		r.Get("/metrics", s.handleMetrics)
 	}
 
+	// The iPhone and Mac apps sign in in the browser (app_signin.go)
+	r.Get("/app-signin", s.handleAppSignin)
+	r.Post("/app-signin", s.handleAppSigninAllow)
+
 	// Subsonic apps sign in here with a Pocket Music app password (gateway.go)
 	r.HandleFunc("/rest/*", s.handleGateway)
 
@@ -53,6 +57,7 @@ func (s *Server) Router() http.Handler {
 			r.Use(middleware.Compress(5))
 			r.Use(middleware.Timeout(120 * time.Second))
 			r.Post("/auth/login", s.handleLogin)
+			r.Post("/auth/app/exchange", s.handleAppExchange)
 			r.Post("/auth/setup", s.handleSetup)
 			r.Get("/auth/status", s.handleAuthStatus)
 			r.Get("/auth/oidc/start", s.handleOIDCStart)

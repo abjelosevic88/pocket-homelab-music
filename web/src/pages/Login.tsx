@@ -12,17 +12,27 @@ export default function Login({ mode }: { mode: 'login' | 'setup' }) {
   const [form, setForm] = useState({ email: '', password: '', name: '' })
   const [err, setErr] = useState(() => new URLSearchParams(window.location.search).get('error') || '')
   const [busy, setBusy] = useState(false)
+  // ?next= from a server page (the apps' /app-signin): a whole page load back there, not a route in here
+  const next = new URLSearchParams(loc.search).get('next') || ''
+  const serverNext = next.startsWith('/') && !next.startsWith('//') && !next.startsWith('/\\') ? next : ''
+  const from = (loc.state as { from?: string })?.from || serverNext || '/'
 
-  if (status && user) return <Navigate to={(loc.state as { from?: string })?.from || '/'} replace />
+  if (status && user) {
+    if (serverNext) { window.location.replace(serverNext); return null }
+    return <Navigate to={from} replace />
+  }
   if (status && mode === 'setup' && !status.needs_setup) return <Navigate to="/login" replace />
   if (status && mode === 'login' && status.needs_setup) return <Navigate to="/setup" replace />
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault()
     setBusy(true); setErr('')
-    try { await api.post(`${V1}/auth/${mode}`, form); await refresh(); navigate(from, { replace: true }) } catch (e: unknown) { setErr((e as Error).message) } finally { setBusy(false) }
+    try {
+      await api.post(`${V1}/auth/${mode}`, form)
+      if (serverNext) { window.location.replace(serverNext); return }
+      await refresh(); navigate(from, { replace: true })
+    } catch (e: unknown) { setErr((e as Error).message) } finally { setBusy(false) }
   }
-  const from = (loc.state as { from?: string })?.from || '/'
   const sso = mode === 'login' && status?.oidc
   const set = (k: keyof typeof form) => (e: React.ChangeEvent<HTMLInputElement>) => setForm(f => ({ ...f, [k]: e.target.value }))
 
