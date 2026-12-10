@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"sort"
@@ -486,6 +487,13 @@ func (s *Server) handleRequestAlbum(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadGateway, err.Error())
 		return
 	}
+	// Lidarr only wants (and Soularr only looks for) albums whose artist is monitored too
+	if al.ArtistID > 0 {
+		if err := s.monitorLidarrArtist(ctx, l, al.ArtistID, ""); err != nil {
+			writeErr(w, http.StatusBadGateway, err.Error())
+			return
+		}
+	}
 	if err := l.do(ctx, http.MethodPost, "/command", map[string]any{"name": "AlbumSearch", "albumIds": []int64{al.ID}}, nil); err != nil {
 		writeErr(w, http.StatusBadGateway, err.Error())
 		return
@@ -546,6 +554,7 @@ func (s *Server) ensureLidarrAlbum(ctx context.Context, l *lidarr, artistMBID, a
 
 // addLidarrArtist adds an artist (MusicBrainz id) with Lidarr's first root folder and its default quality and
 // metadata profiles, monitoring none of the albums it lists now; monitorNew ("none", "all") is for albums that come later.
+// It returns once Lidarr has finished adding it (see waitLidarrAdded), the artist monitored.
 func (s *Server) addLidarrArtist(ctx context.Context, l *lidarr, artistMBID, monitorNew string) (*lidarrArtist, error) {
 	var qps, mps []struct {
 		ID int64 `json:"id"`
@@ -578,6 +587,14 @@ func (s *Server) addLidarrArtist(ctx context.Context, l *lidarr, artistMBID, mon
 		return nil, err
 	}
 	_ = s.store.CacheDelete(ctx, "lidarr-artists:"+l.base)
+	if err := waitLidarrAdded(ctx, l, added.ID); err != nil {
+		return nil, err
+	}
+	// "monitor": "none" leaves the artist itself unmonitored as well
+	if err := s.monitorLidarrArtist(ctx, l, added.ID, monitorNew); err != nil {
+		return nil, err
+	}
+	added.Monitored = true
 	return &added, nil
 }
 
@@ -635,7 +652,7 @@ func (s *Server) handleRequestArtist(w http.ResponseWriter, r *http.Request) {
 			err = waitLidarrAlbums(ctx, l, la.ID)
 		}
 	} else {
-		err = s.followLidarrArtist(ctx, l, la.ID)
+		err = s.monitorLidarrArtist(ctx, l, la.ID, "all")
 	}
 	if err != nil {
 		writeErr(w, http.StatusBadGateway, err.Error())
@@ -719,17 +736,21 @@ func lookupArtistMBID(ctx context.Context, l *lidarr, name string) (string, erro
 	return "", fmt.Errorf("Lidarr could not find “%s” on MusicBrainz", name)
 }
 
-// followLidarrArtist keeps an artist already in Lidarr monitored, with the albums that come out later monitored too.
-func (s *Server) followLidarrArtist(ctx context.Context, l *lidarr, id int64) error {
+// monitorLidarrArtist keeps an artist in Lidarr monitored; newItems ("none", "all") is whether the albums that
+// come out later are monitored too, "" leaves that as it is.
+func (s *Server) monitorLidarrArtist(ctx context.Context, l *lidarr, id int64, newItems string) error {
 	path := "/artist/" + strconv.FormatInt(id, 10)
 	var a map[string]any
 	if err := l.do(ctx, http.MethodGet, path, nil, &a); err != nil {
 		return err
 	}
-	if a["monitored"] == true && a["monitorNewItems"] == "all" {
+	if newItems == "" {
+		newItems, _ = a["monitorNewItems"].(string)
+	}
+	if a["monitored"] == true && a["monitorNewItems"] == newItems {
 		return nil
 	}
-	a["monitored"], a["monitorNewItems"] = true, "all"
+	a["monitored"], a["monitorNewItems"] = true, newItems
 	if err := l.do(ctx, http.MethodPut, path, a, nil); err != nil {
 		return err
 	}
@@ -763,6 +784,27 @@ func waitLidarrAlbums(ctx context.Context, l *lidarr, artistID int64) error {
 		return nil
 	}
 	return errors.New("Lidarr added the artist but lists no albums for it yet (its metadata profile may hide them); try again in a minute")
+}
+
+// waitLidarrAdded waits for Lidarr to finish adding an artist. After its first refresh and disk scan Lidarr
+// applies the add options and clears them: "monitor": "none" unmonitors the artist and every album then, including
+// any monitored in the seconds before, so a request made earlier would never be searched again (at most two minutes).
+func waitLidarrAdded(ctx context.Context, l *lidarr, artistID int64) error {
+	path := "/artist/" + strconv.FormatInt(artistID, 10)
+	for i := 0; i < 40; i++ {
+		var a struct {
+			AddOptions any `json:"addOptions"`
+		}
+		if err := l.do(ctx, http.MethodGet, path, nil, &a); err == nil && a.AddOptions == nil {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(lidarrPoll):
+		}
+	}
+	return errors.New("Lidarr is still adding the artist; ask again in a minute")
 }
 
 // lidarrPoll is how often a freshly added artist's albums are looked at again (shorter in tests).
@@ -867,7 +909,8 @@ func (s *Server) followRequests(ctx context.Context) {
 		queue := s.lidarrQueue(ctx, l)
 		reqs, _ := s.store.Requests(ctx, uid, true)
 		arrived := 0
-		var changed []int64
+		var changed, unmonitored []int64
+		artists := map[int64]bool{}
 		set := func(rq store.Request, state, detail string) {
 			if rq.State == state && rq.Detail == detail {
 				return
@@ -904,7 +947,23 @@ func (s *Server) followRequests(ctx context.Context) {
 				set(rq, "downloading", fmt.Sprintf("%d%%", pct))
 			case have > 0:
 				set(rq, "downloading", fmt.Sprintf("%d of %d tracks", have, total))
+			default:
+				// still wanted: Lidarr (and Soularr) only look for it while it and its artist are monitored
+				if !al.Monitored {
+					unmonitored = append(unmonitored, al.ID)
+				}
+				if al.Artist != nil && !al.Artist.Monitored {
+					artists[al.Artist.ID] = true
+				}
 			}
+		}
+		if len(unmonitored) > 0 {
+			slog.Info("requests: monitoring requested albums Lidarr had unmonitored", "user", uid, "albums", unmonitored)
+			_ = l.do(ctx, http.MethodPut, "/album/monitor", map[string]any{"albumIds": unmonitored, "monitored": true}, nil)
+		}
+		for id := range artists {
+			slog.Info("requests: monitoring the artist of a requested album", "user", uid, "artist", id)
+			_ = s.monitorLidarrArtist(ctx, l, id, "")
 		}
 		if len(changed) > 0 {
 			s.liveRequests(uid, "updated", changed...)

@@ -11,7 +11,9 @@ import (
 	"time"
 )
 
-// fakeLidarr knows one artist on MusicBrainz, Ana Band, with four albums once added.
+// fakeLidarr knows one artist on MusicBrainz, Ana Band, with four albums once added. Like Lidarr it applies the
+// add options a little later ("monitor": "none" unmonitors the artist and its albums, what was monitored before too):
+// on the second look at the artist, or right after anything is monitored or searched before that.
 type fakeLidarr struct {
 	*httptest.Server
 	mu        sync.Mutex
@@ -19,6 +21,14 @@ type fakeLidarr struct {
 	monitored []int64
 	searched  []int64
 	puts      int
+	looks     int // at the artist while its add options are pending
+}
+
+func (f *fakeLidarr) postAdd() {
+	if f.added == nil || f.added["addOptions"] == nil {
+		return
+	}
+	f.added["addOptions"], f.added["monitored"], f.monitored = nil, false, nil
 }
 
 func newFakeLidarr(t *testing.T) *fakeLidarr {
@@ -58,6 +68,9 @@ func (f *fakeLidarr) serve(w http.ResponseWriter, r *http.Request) {
 		f.added = body
 		reply(body)
 	case "GET /api/v1/artist/7":
+		if f.looks++; f.looks >= 2 {
+			f.postAdd()
+		}
 		reply(f.added)
 	case "PUT /api/v1/artist/7":
 		f.puts++
@@ -79,11 +92,13 @@ func (f *fakeLidarr) serve(w http.ResponseWriter, r *http.Request) {
 	case "PUT /api/v1/album/monitor":
 		f.monitored = ids("albumIds")
 		reply(map[string]any{})
+		f.postAdd()
 	case "POST /api/v1/command":
 		if body["name"] == "AlbumSearch" {
 			f.searched = ids("albumIds")
 		}
 		reply(map[string]any{})
+		f.postAdd()
 	default:
 		http.Error(w, "not here: "+r.Method+" "+r.URL.Path, http.StatusNotFound)
 	}
@@ -109,7 +124,7 @@ func TestRequestWholeArtist(t *testing.T) {
 	if code != 200 {
 		t.Fatalf("request artist: %d %v", code, out)
 	}
-	if fl.added["foreignArtistId"] != "mb-ana" || fl.added["monitorNewItems"] != "all" {
+	if fl.added["foreignArtistId"] != "mb-ana" || fl.added["monitorNewItems"] != "all" || fl.added["monitored"] != true || fl.added["addOptions"] != nil {
 		t.Fatalf("artist added as %v", fl.added)
 	}
 	if got := sorted(fl.monitored); len(got) != 2 || got[0] != 2 || got[1] != 4 {
@@ -127,12 +142,13 @@ func TestRequestWholeArtist(t *testing.T) {
 	}
 
 	// again from the artist page, live albums too: no second artist, no new request for the same album
+	puts := fl.puts
 	code, out = call(t, h, tok["ana"], "POST", "/api/v1/requests/artist", map[string]any{"artist_id": "ar1", "secondary": true})
 	if code != 200 {
 		t.Fatalf("request artist again: %d %v", code, out)
 	}
-	if fl.puts != 0 {
-		t.Errorf("an artist already followed was changed %d times", fl.puts)
+	if fl.puts != puts {
+		t.Errorf("an artist already followed was changed %d times", fl.puts-puts)
 	}
 	if got := sorted(fl.searched); len(got) != 2 || got[0] != 2 || got[1] != 3 {
 		t.Errorf("searched %v, want [2 3]", got)
@@ -150,7 +166,7 @@ func TestRequestWholeArtist(t *testing.T) {
 	if code, out = call(t, h, tok["ana"], "POST", "/api/v1/requests/artist", map[string]any{"foreign_id": "mb-ana", "name": "Ana Band"}); code != 200 {
 		t.Fatalf("%d %v", code, out)
 	}
-	if fl.puts != 1 || fl.added["monitored"] != true || fl.added["monitorNewItems"] != "all" {
+	if fl.puts != puts+1 || fl.added["monitored"] != true || fl.added["monitorNewItems"] != "all" {
 		t.Errorf("artist not followed: puts %d, %v", fl.puts, fl.added)
 	}
 
