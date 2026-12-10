@@ -100,7 +100,8 @@ three minutes:
 | `GET /lidarr/search?q=` | Artists and albums from MusicBrainz (through Lidarr), marked when already in the library |
 | `POST /requests {"lidarr_id"}` or `{"foreign_id","artist_foreign_id","artist","title"}` | Monitor and search an album (adding its artist, monitoring nothing else, when needed) |
 | `POST /requests/artist {"artist_id"}` or `{"foreign_id","name"}` (`"secondary": true` for live albums, compilations…) | The whole discography: the artist is added (or kept) monitored, following albums that come out later, and every album not in the library is monitored and searched, each a request. Answers `artist`, `requested`, `upcoming`, `have`, `requests` |
-| `GET /requests` · `DELETE /requests/{id}` | Your requests: requested, downloading, arrived, failed |
+| `GET /requests` · `DELETE /requests/{id}` | Your requests: requested, downloading, arrived, failed. An open one has `live`, what Lidarr is doing now: `phase` (searching, queued, downloading, importing, stuck), `progress` (0…1), `size`, `seconds_left`, `client`, `indexer`, `release`, `problem` (why it's stuck, in plain words), `last_search` |
+| `POST /requests/{id}/retry` | Try again: a download Lidarr is stuck on is removed and blocklisted, so Lidarr grabs another copy (`"action":"another_copy"`); otherwise the album is searched again (`"searching"`) |
 | `GET /link-downloads` | Admins: downloads from links (`items`), whether they work here (`ready`, `detail`) and the folders (`roots`: ambient, music) |
 | `POST /link-downloads/inspect {"url"}` | Admins: what a link holds and how it would be filed (`artist`, `album`, `year`, `tracks`, `before` = folders it went into already) |
 | `GET /link-downloads/place?root&artist&album&year` | Admins: the album folder it lands in, existing artist and album folders, the next track number |

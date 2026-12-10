@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -22,6 +24,8 @@ type fakeLidarr struct {
 	searched  []int64
 	puts      int
 	looks     int // at the artist while its add options are pending
+	queue     []map[string]any
+	dropped   []string // queue items deleted, with their query
 }
 
 func (f *fakeLidarr) postAdd() {
@@ -77,6 +81,15 @@ func (f *fakeLidarr) serve(w http.ResponseWriter, r *http.Request) {
 		f.added = body
 		reply(body)
 	case "GET /api/v1/album":
+		if ids := r.URL.Query()["albumIds"]; len(ids) > 0 {
+			var out []map[string]any
+			for _, id := range ids {
+				n, _ := strconv.Atoi(id)
+				out = append(out, map[string]any{"id": n, "lastSearchTime": "2026-12-10T14:48:33Z"})
+			}
+			reply(out)
+			return
+		}
 		if f.added == nil || r.URL.Query().Get("artistId") != "7" {
 			reply([]any{})
 			return
@@ -88,7 +101,7 @@ func (f *fakeLidarr) serve(w http.ResponseWriter, r *http.Request) {
 			{"id": 4, "title": "Next One", "releaseDate": "2099-01-01T00:00:00Z", "albumType": "Album", "foreignAlbumId": "mb-no"},
 		})
 	case "GET /api/v1/queue":
-		reply(map[string]any{"records": []any{}})
+		reply(map[string]any{"records": append([]map[string]any{}, f.queue...)})
 	case "PUT /api/v1/album/monitor":
 		f.monitored = ids("albumIds")
 		reply(map[string]any{})
@@ -100,6 +113,16 @@ func (f *fakeLidarr) serve(w http.ResponseWriter, r *http.Request) {
 		reply(map[string]any{})
 		f.postAdd()
 	default:
+		if id, ok := strings.CutPrefix(r.URL.Path, "/api/v1/album/"); ok && r.Method == "GET" && f.added != nil {
+			n, _ := strconv.Atoi(id)
+			reply(map[string]any{"id": n, "monitored": true, "artist": map[string]any{"id": 7, "monitored": true}, "statistics": map[string]any{"totalTrackCount": 9}})
+			return
+		}
+		if r.Method == "DELETE" && strings.HasPrefix(r.URL.Path, "/api/v1/queue/") {
+			f.dropped = append(f.dropped, strings.TrimPrefix(r.URL.Path, "/api/v1/queue/")+"?"+r.URL.RawQuery)
+			f.queue = nil
+			return
+		}
 		http.Error(w, "not here: "+r.Method+" "+r.URL.Path, http.StatusNotFound)
 	}
 }
@@ -179,4 +202,76 @@ func sorted(xs []int64) []int64 {
 	out := slices.Clone(xs)
 	slices.Sort(out)
 	return out
+}
+
+func TestRequestsLive(t *testing.T) {
+	lidarrPoll = time.Millisecond
+	s, _, tok, h := testServer(t)
+	fl := newFakeLidarr(t)
+	ctx := context.Background()
+	u, _ := s.store.GetUserByEmail(ctx, "ana@example.com")
+	st, _ := s.store.GetSettings(ctx, u.ID)
+	st.LidarrMode, st.LidarrURL, st.LidarrKey = "direct", fl.URL, "key"
+	if err := s.store.SaveUserSettings(ctx, u.ID, st); err != nil {
+		t.Fatal(err)
+	}
+	if code, out := call(t, h, tok["ana"], "POST", "/api/v1/requests/artist", map[string]any{"name": "Ana Band"}); code != 200 {
+		t.Fatalf("request artist: %d %v", code, out)
+	}
+	live := func() map[string]any {
+		t.Helper()
+		_, out := call(t, h, tok["ana"], "GET", "/api/v1/requests", nil)
+		l := out["_list"].([]any)
+		if len(l) != 1 {
+			t.Fatalf("requests %v", out)
+		}
+		lv, _ := l[0].(map[string]any)["live"].(map[string]any)
+		return lv
+	}
+	set := func(q ...map[string]any) { fl.mu.Lock(); fl.queue = q; fl.mu.Unlock() }
+
+	// nothing in the queue: still looking, and when Lidarr last did
+	if lv := live(); lv["phase"] != "searching" || lv["last_search"] != "2026-12-10T14:48:33Z" {
+		t.Errorf("searching: %v", lv)
+	}
+	// downloading: progress, size, time left, from where
+	set(map[string]any{"id": 31, "albumId": 2, "size": 400.0, "sizeleft": 100.0, "status": "downloading", "trackedDownloadStatus": "ok",
+		"trackedDownloadState": "downloading", "timeleft": "00:02:05", "downloadClient": "qBittorrent", "indexer": "Example (Prowlarr)", "title": "Ana Band - Second Wind"})
+	if lv := live(); lv["phase"] != "downloading" || lv["progress"] != 0.75 || lv["seconds_left"] != 125.0 || lv["indexer"] != "Example" || lv["client"] != "qBittorrent" {
+		t.Errorf("downloading: %v", lv)
+	}
+	// downloaded but Lidarr can't match it: stuck, said plainly
+	stuck := map[string]any{"id": 32, "albumId": 2, "size": 400.0, "sizeleft": 0.0, "status": "completed", "trackedDownloadStatus": "warning",
+		"trackedDownloadState": "importFailed", "statusMessages": []any{map[string]any{"title": "x.flac", "messages": []any{"Couldn't find similar album for [/x]"}}}}
+	set(stuck)
+	lv := live()
+	if lv["phase"] != "stuck" || !strings.Contains(lv["problem"].(string), "couldn't match the files") {
+		t.Errorf("stuck: %v", lv)
+	}
+	// trying again drops that copy (blocklisted, so Lidarr grabs another)
+	_, reqs := call(t, h, tok["ana"], "GET", "/api/v1/requests", nil)
+	id := int64(reqs["_list"].([]any)[0].(map[string]any)["id"].(float64))
+	code, out := call(t, h, tok["ana"], "POST", "/api/v1/requests/"+strconv.FormatInt(id, 10)+"/retry", nil)
+	if code != 200 || out["action"] != "another_copy" || len(fl.dropped) != 1 || !strings.HasPrefix(fl.dropped[0], "32?") || !strings.Contains(fl.dropped[0], "blocklist=true") {
+		t.Errorf("retry stuck: %d %v %v", code, out, fl.dropped)
+	}
+	// nothing stuck: search again
+	fl.searched = nil
+	if code, out = call(t, h, tok["ana"], "POST", "/api/v1/requests/"+strconv.FormatInt(id, 10)+"/retry", nil); code != 200 || out["action"] != "searching" || len(fl.searched) != 1 {
+		t.Errorf("retry search: %d %v %v", code, out, fl.searched)
+	}
+	// the watcher says so for older apps
+	set(stuck)
+	s.followRequests(ctx)
+	if rs, _ := s.store.Requests(ctx, u.ID, true); len(rs) != 1 || rs[0].Detail != "needs attention" {
+		t.Errorf("watcher: %+v", rs)
+	}
+}
+
+func TestQueueSeconds(t *testing.T) {
+	for in, want := range map[string]int64{"00:02:05": 125, "1.02:00:00": 93600, "": 0, "12:00:00.5": 43200} {
+		if got := queueSeconds(in); got != want {
+			t.Errorf("queueSeconds(%q) = %d, want %d", in, got, want)
+		}
+	}
 }

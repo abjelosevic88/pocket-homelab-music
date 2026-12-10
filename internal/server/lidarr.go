@@ -256,26 +256,23 @@ type discAlbum struct {
 	DownloadTotal int64  `json:"download_total,omitempty"`
 }
 
+// queueItem is an album's downloads in Lidarr's queue, together.
 type queueItem struct {
-	AlbumID  int64   `json:"albumId"`
-	Size     float64 `json:"size"`
-	SizeLeft float64 `json:"sizeleft"`
-	Status   string  `json:"status"`
+	Size, SizeLeft float64
+	Stuck          bool // Lidarr needs someone to look at one of them
 }
 
 func (s *Server) lidarrQueue(ctx context.Context, l *lidarr) map[int64]queueItem {
-	var page struct {
-		Records []queueItem `json:"records"`
-	}
 	out := map[int64]queueItem{}
-	if err := l.do(ctx, http.MethodGet, "/queue?pageSize=200", nil, &page); err == nil {
-		for _, q := range page.Records {
-			if cur, ok := out[q.AlbumID]; ok {
-				q.Size += cur.Size
-				q.SizeLeft += cur.SizeLeft
-			}
-			out[q.AlbumID] = q
+	records, _ := lidarrQueueRecords(ctx, l)
+	for _, r := range records {
+		q := out[r.AlbumID]
+		q.Size += r.Size
+		q.SizeLeft += r.SizeLeft
+		if phase, _ := r.phase(); phase == "stuck" {
+			q.Stuck = true
 		}
+		out[r.AlbumID] = q
 	}
 	return out
 }
@@ -810,15 +807,6 @@ func waitLidarrAdded(ctx context.Context, l *lidarr, artistID int64) error {
 // lidarrPoll is how often a freshly added artist's albums are looked at again (shorter in tests).
 var lidarrPoll = 3 * time.Second
 
-func (s *Server) handleRequests(w http.ResponseWriter, r *http.Request) {
-	rs, err := s.store.Requests(r.Context(), actorID(r.Context()), false)
-	if err != nil {
-		s.fail(w, err, "requests")
-		return
-	}
-	writeJSON(w, http.StatusOK, rs)
-}
-
 func (s *Server) handleDeleteRequest(w http.ResponseWriter, r *http.Request) {
 	if err := s.store.DeleteRequest(r.Context(), actorID(r.Context()), idParam(r, "id")); err != nil {
 		s.fail(w, err, "delete request")
@@ -939,6 +927,8 @@ func (s *Server) followRequests(ctx context.Context) {
 				if st.NotifyArrived {
 					_ = s.notifyUser(ctx, st, "New in your library", fmt.Sprintf("%s — %s is ready to play.", rq.Artist, rq.Album), "cd")
 				}
+			case inQueue && q.Stuck:
+				set(rq, "downloading", "needs attention")
 			case inQueue:
 				pct := 0
 				if q.Size > 0 {
