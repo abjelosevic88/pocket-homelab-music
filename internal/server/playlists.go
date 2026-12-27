@@ -53,7 +53,7 @@ func (s *Server) handlePlaylists(w http.ResponseWriter, r *http.Request) {
 		if mixPls[p.ID] {
 			continue
 		}
-		out = append(out, playlistView{Playlist: p, Mine: strings.EqualFold(p.Owner, mc.c.User), SmartID: bySmart[p.ID], Covers: []string{}})
+		out = append(out, playlistView{Playlist: p, Mine: strings.EqualFold(p.Owner, mc.account), SmartID: bySmart[p.ID], Covers: []string{}})
 	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].Changed > out[j].Changed })
 	writeJSON(w, http.StatusOK, out)
@@ -89,7 +89,7 @@ func (s *Server) handlePlaylist(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	s.store.FillSongPlays(ctx, uid, songs)
-	view := playlistView{Playlist: p.Playlist, Mine: strings.EqualFold(p.Owner, mc.c.User), Covers: []string{}}
+	view := playlistView{Playlist: p.Playlist, Mine: strings.EqualFold(p.Owner, mc.account), Covers: []string{}}
 	seen := map[string]bool{}
 	for _, so := range songs {
 		if !seen[so.AlbumID] && len(view.Covers) < 4 {

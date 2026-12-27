@@ -1,4 +1,4 @@
-import { useEffect } from 'react'
+import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { api } from '../lib/api'
 import { useApp } from '../lib/app-context'
@@ -8,6 +8,7 @@ import type { Home as HomeT, Mix, Song } from '../lib/types'
 import { Icon } from '../components/icons'
 import { AlbumCard, ArtistCard, Cover, MixCard, Shelf } from '../components/music'
 import { openCreate, shuffleLibrary } from '../components/Layout'
+import { MigrateNavidromeModal } from '../components/MigrateNavidrome'
 import { Loading, errMsg, useAsync, useToast } from '../components/ui'
 import { isLibraryChange, useLiveRefresh } from '../lib/live'
 
@@ -37,6 +38,7 @@ export default function Home() {
   const first = (user?.name || '').split(' ')[0]
   if (h.not_connected) return <NotConnected message={h.not_connected} />
   if (!h.sync.synced_at) return <FirstSync progress={h.sync.progress} error={h.sync.error} />
+  if (h.totals.songs === 0) return <EmptyLibrary mode={h.mode} musicDir={h.music_dir} canUpload={user?.role === 'admin' && !!h.upload_ready} onScan={() => api.post(`${V1}/sync?scan=1`).then(() => toast('Scanning music folder')).catch(e => toast(errMsg(e), 'err'))} onMigrated={reload} />
   const t = h.today
   return (
     <div className="home">
@@ -86,8 +88,31 @@ export function NotConnected({ message }: { message: string }) {
       <span className="empty-ico"><Icon name="server" size={22} /></span>
       <h3>Connect your music library</h3>
       <p className="muted" style={{ maxWidth: 460 }}>{message}</p>
-      <p className="muted small" style={{ maxWidth: 460 }}>Pocket Music plays your Navidrome library (or any Subsonic server) with your own account, so your playlists, loves and play counts stay yours.</p>
+      <p className="muted small" style={{ maxWidth: 460 }}>Use Pocket Music’s built-in library straight from your music folder, or connect your own Navidrome / Subsonic account.</p>
       <Link to="/settings/library" className="btn primary"><Icon name="settings" size={15} />Settings → Library</Link>
+    </div>
+  )
+}
+
+function EmptyLibrary({ mode, musicDir, canUpload, onScan, onMigrated }: { mode?: string; musicDir?: string; canUpload: boolean; onScan: () => void; onMigrated: () => void }) {
+  const [migrateOpen, setMigrateOpen] = useState(false)
+  return (
+    <div className="empty big">
+      <span className="empty-ico"><Icon name="music" size={22} /></span>
+      <h3>Your library is empty</h3>
+      <p className="muted" style={{ maxWidth: 500 }}>
+        {mode === 'native'
+          ? <>Pocket Music’s built-in library is ready. Upload audio files here, import your playlists &amp; loves from Navidrome, add another music folder, or copy albums into <code>{musicDir || '/music'}</code>.</>
+          : <>No songs found yet. Add albums to your music folder and scan, or move your playlists &amp; loves from Navidrome into Pocket Music’s built-in library.</>}
+      </p>
+      <div className="row wrap" style={{ justifyContent: 'center' }}>
+        {canUpload && <button type="button" className="btn primary" onClick={() => openCreate('upload')}><Icon name="upload" size={15} />Upload music</button>}
+        <button type="button" className={`btn ${canUpload ? '' : 'primary'}`} onClick={() => setMigrateOpen(true)}><Icon name="server" size={15} />Import from Navidrome</button>
+        {canUpload && <button type="button" className="btn" onClick={() => openCreate('link')}><Icon name="link" size={15} />Add from a link</button>}
+        <button type="button" className="btn" onClick={onScan}><Icon name="refresh" size={15} />Scan now</button>
+        <Link to="/settings/library" className="btn ghost"><Icon name="settings" size={15} />Music folders &amp; Settings</Link>
+      </div>
+      {migrateOpen && <MigrateNavidromeModal onClose={() => setMigrateOpen(false)} onDone={onMigrated} />}
     </div>
   )
 }

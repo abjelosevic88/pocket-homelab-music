@@ -178,7 +178,8 @@ func (s *Server) musicBundled(ctx context.Context, u *store.User) (*musicConn, e
 		return nil, &errNoMusic{"could not make your account on the Navidrome that comes with Pocket Music: " + err.Error()}
 	}
 	base := s.cfg.NavidromeURL
-	return &musicConn{c: subsonic.New(base, user, pw), via: "bundled", public: s.cfg.NavidromePublicURL, key: base + "|" + user}, nil
+	cl := subsonic.New(base, user, pw)
+	return &musicConn{c: cl, sub: cl, account: user, via: "bundled", public: s.cfg.NavidromePublicURL, key: base + "|" + user}, nil
 }
 
 func (s *Server) bundledUser(ctx context.Context, u *store.User) (string, string, error) {

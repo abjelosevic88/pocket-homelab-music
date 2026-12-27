@@ -30,16 +30,17 @@ Integration values seed the owner's (first admin's) own settings on first start,
 | `OIDC_ISSUER` / `OIDC_CLIENT_ID` / `OIDC_CLIENT_SECRET` | – | Sign in with an OpenID Connect provider (PocketID, Authelia, Authentik, Keycloak…). The callback is `BASE_URL/api/v1/auth/oidc/callback`. With Pocket Core none of these are needed. |
 | `OIDC_NAME` / `OIDC_AUTO_CREATE` | `single sign-on` / `true` | Button label; give an unknown verified email a member account |
 
-## The music server
+## The music library (`LIBRARY_DRIVER`)
 
-Pocket Music never touches your files. It plays them through a music server that speaks the (Open)Subsonic API —
-[Navidrome](https://www.navidrome.org) is the one it is built and tested against; Gonic, Airsonic-Advanced and
-others work for everything the Subsonic API covers. **Every person uses their own account** on that server, so
-playlists, loves, ratings and play counts on the server stay theirs.
+Pocket Music runs standalone with its own built-in **Pocket library** (`LIBRARY_DRIVER=native`, see
+[docs/native-library.md](native-library.md)), or optionally on top of [Navidrome](https://www.navidrome.org) (or any
+OpenSubsonic server like Gonic or Airsonic-Advanced). **Every person keeps their own playlists, loves, ratings,
+listens and mixes**, and can even switch between Pocket library and an external server in **Settings → Library**.
 
 | Variable | Default | What it does |
 |---|---|---|
-| `NAVIDROME_URL` | – | The server's address as this container reaches it (`http://navidrome:4533`). Without it, each person types an address under Settings → Library. |
+| `LIBRARY_DRIVER` | auto (`native` if no Navidrome configured) | `native` (built-in Pocket library over `MUSIC_DIR`), `navidrome-bundled`, or `navidrome-external`. Unset chooses `navidrome-bundled` when `COMPOSE_PROFILES` has `navidrome` or `NAVIDROME_BUNDLED` is set, `navidrome-external` when `NAVIDROME_URL` is set, and `native` otherwise. |
+| `NAVIDROME_URL` | – | Optional external/bundled server address (`http://navidrome:4533`). Without it, Pocket Music uses the built-in library or each person types an address under Settings → Library. |
 | `NAVIDROME_PUBLIC_URL` | – | What a browser opens for "Open the server" |
 | `NAVIDROME_BUNDLED` | off (`auto` in the sample compose file) | `auto`: a fresh Navidrome at `NAVIDROME_URL` (the sample's `navidrome` profile) gets its first account from the app (administrator `pocket-music`, password sealed in `data/`), and everyone gets their own Navidrome account on first use. A Navidrome that already has accounts is left alone and people sign in to it. `true`: always the bundled one (an error if it already had accounts). |
 | `COMPOSE_PROFILES` | – | Compose, not the app: `navidrome` starts the bundled Navidrome (the sample `.env` and Pocket Core's installer set it) |

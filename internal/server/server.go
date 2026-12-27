@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -17,6 +18,7 @@ import (
 
 	core "github.com/abjelosevic88/pocket-homelab-core/sdk"
 	"github.com/abjelosevic88/pocket-homelab-music/internal/config"
+	"github.com/abjelosevic88/pocket-homelab-music/internal/native"
 	"github.com/abjelosevic88/pocket-homelab-music/internal/store"
 	"github.com/abjelosevic88/pocket-homelab-music/internal/ytdlp"
 )
@@ -55,7 +57,9 @@ type Server struct {
 	lyr lyricsJob      // the lyrics library run
 	lix lyricsIndexJob // the lyrics index refresh
 
-	bundled bundledState // the Navidrome that comes with Pocket Music
+	bundled  bundledState     // the Navidrome that comes with Pocket Music
+	native   *native.Engine   // built-in Pocket library over MUSIC_DIR
+	nativeNP nativeNowPlaying // in-memory now-playing entries for native mode
 
 	yt  *ytdlp.Runner // "From a link" downloads
 	lnk linkState
@@ -66,11 +70,16 @@ type Server struct {
 
 // New creates a server.
 func New(cfg *config.Config, st *store.Store, log *slog.Logger, webFS fs.FS) *Server {
+	var nat *native.Engine
+	if cfg.MusicDir != "" {
+		nat = native.New(cfg.MusicDir, filepath.Join(cfg.DataDir, "cache"), st, log)
+	}
 	return &Server{cfg: cfg, store: st, log: log, webFS: webFS, started: time.Now(), oidc: &oidcProvider{},
 		http:    &http.Client{Timeout: 30 * time.Second},
 		core:    core.New(cfg.CoreURL, core.Options{DB: st.DB, TokenFile: cfg.DataDir + "/core.token", UserAgent: cfg.UserAgent}),
 		syncing: map[int64]bool{}, hub: newHub(), jobs: map[string]bool{}, picBusy: map[string]chan struct{}{},
-		yt: ytdlp.New(cfg.YTDLP, cfg.DataDir, cfg.UserAgent), lnk: linkState{wake: make(chan struct{}, 1)}}
+		native: nat,
+		yt:     ytdlp.New(cfg.YTDLP, cfg.DataDir, cfg.UserAgent), lnk: linkState{wake: make(chan struct{}, 1)}}
 }
 
 // Bootstrap seeds the first admin (if configured), the owner's connections
@@ -115,6 +124,15 @@ func (s *Server) Bootstrap(ctx context.Context) error {
 	go s.janitor(ctx)
 	if s.cfg.NavidromeBundled != "" {
 		go s.bundledLoop(ctx)
+	}
+	if s.nativeDefault() {
+		if err := os.MkdirAll(s.cfg.MusicDir, 0o755); err != nil {
+			s.log.Warn("create music dir", "dir", s.cfg.MusicDir, "err", err)
+		}
+		s.seedExtraSources(ctx)
+		s.scanNativeSoon()
+	} else if s.native != nil {
+		s.seedExtraSources(ctx)
 	}
 	if s.cfg.MusicDir != "" {
 		go s.linkWorker(ctx)
@@ -292,9 +310,18 @@ func (s *Server) coreLoop(ctx context.Context) {
 var eventTopics = []string{"music.loved", "music.playlist_created", "music.album_requested", "music.artist_requested", "music.album_arrived", "music.mix_made"}
 
 func (s *Server) registerWithCore(ctx context.Context) error {
+	services := []core.ServiceUse{
+		{Type: "lidarr", Reason: "Discographies, missing albums and album requests"},
+		{Type: "maloja", Reason: "Import your listening history"},
+	}
+	if s.cfg.LibraryDriver != "native" {
+		services = append([]core.ServiceUse{
+			{Type: "navidrome", Reason: "Your music library: Pocket Music plays it with your own Navidrome account"},
+		}, services...)
+	}
 	m := core.Manifest{
 		Slug: "music", Name: "Pocket Music",
-		Description: "Your music library, played anywhere: Navidrome underneath, with listening history and stats, daily mixes and radio, smart playlists every Subsonic player sees, synced lyrics, \"make me a mix\" with AI, and albums you are missing fetched through Lidarr.",
+		Description: "Your music library, played anywhere: built-in Pocket library or optional Navidrome underneath, with listening history and stats, daily mixes and radio, smart playlists every Subsonic player sees, synced lyrics, \"make me a mix\" with AI, and albums you are missing fetched through Lidarr.",
 		Icon:        "/favicon.svg", Version: Version, Category: "Media",
 		URL: s.cfg.CoreAppURL, PublicURL: s.cfg.BaseURL, HealthPath: "/healthz", EnvPrefix: "MUSIC",
 		Publishes:    eventTopics,
@@ -302,11 +329,7 @@ func (s *Server) registerWithCore(ctx context.Context) error {
 		Portable:     portable,
 		Capabilities: capabilities,
 		Uses:         []core.Use{core.InferenceUse()},
-		Services: []core.ServiceUse{
-			{Type: "navidrome", Reason: "Your music library: Pocket Music plays it with your own Navidrome account"},
-			{Type: "lidarr", Reason: "Discographies, missing albums and album requests"},
-			{Type: "maloja", Reason: "Import your listening history"},
-		},
+		Services:     services,
 	}
 	if s.cfg.BaseURL != "" {
 		// ask Core for a relying-party client so "Sign in with Pocket Core" needs no configuration

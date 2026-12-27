@@ -16,12 +16,18 @@ func (s *Server) handleHome(w http.ResponseWriter, r *http.Request) {
 	off := tzOffset(r)
 	now := time.Now().In(zone(off))
 	sync := s.store.Sync(ctx, uid)
-	out := map[string]any{"sync": sync, "syncing": s.isSyncing(uid), "totals": s.store.LibraryTotals(ctx, uid)}
-	if sync.SyncedAt == "" {
-		// nothing indexed yet: say why (not connected, or the first sync is running)
-		if _, err := s.musicFor(ctx, userFrom(ctx)); err != nil {
+	uploadOK, _ := s.musicDirWritable()
+	out := map[string]any{"sync": sync, "syncing": s.isSyncing(uid), "totals": s.store.LibraryTotals(ctx, uid), "music_dir": s.cfg.MusicDir, "upload_ready": uploadOK}
+	if mc, err := s.musicFor(ctx, userFrom(ctx)); err != nil {
+		if sync.SyncedAt == "" {
 			out["not_connected"] = err.Error()
+			writeJSON(w, http.StatusOK, out)
+			return
 		}
+	} else {
+		out["mode"] = mc.via
+	}
+	if sync.SyncedAt == "" {
 		writeJSON(w, http.StatusOK, out)
 		return
 	}

@@ -42,7 +42,8 @@ export interface Stats {
 
 export interface SyncState { last_scan: string; synced_at: string; checked_at: string; state: string; progress: number; error: string; songs: number; albums: number; artists: number }
 export interface Connection {
-  connected: boolean; message?: string; mode: 'direct' | 'core' | 'bundled' | 'off'; via?: 'direct' | 'core' | 'bundled'; account?: string; username?: string; custom_url?: string
+  connected: boolean; message?: string; mode: 'native' | 'direct' | 'core' | 'bundled' | 'off'; via?: 'native' | 'direct' | 'core' | 'bundled'; account?: string; username?: string; custom_url?: string
+  native?: boolean; driver?: string; music_dir?: string; upload_ready?: boolean; upload_detail?: string
   bundled: boolean; bundled_admin?: { user: string; password: string }
   server_type?: string; server_version?: string; public_url?: string; server_url: boolean; core: boolean; core_configured: boolean; sync: SyncState; syncing: boolean
 }
@@ -76,7 +77,7 @@ export interface Settings {
   lidarr_mode: 'core' | 'direct' | 'off'; lidarr_url: string; lidarr_key: string
   maloja_url: string; maloja_default: string; listenbrainz_user: string; listenbrainz_token: string
   lyrics_online: boolean; lyrics_available: boolean; lyrics_prefer: 'synced' | 'library'; lyrics_size: 's' | 'm' | 'l'; lyrics_auto: boolean
-  mixes_to_server: boolean
+  mixes_to_server: boolean; navidrome_api?: boolean
   lyrics_library: boolean; lyrics_writer: boolean; lyrics_hour: number; lyrics_retry_days: number; lyrics_plain: 'tag' | 'lrc' | 'skip'
   lyrics_delay_ms: number; lyrics_order: 'added' | 'path'; lyrics_notify: boolean; lyrics_rescan: boolean
   ai_provider: 'auto' | 'pocket' | 'openai'; ai_pocket_model: string; openai_api_key: string; openai_model: string; openai_base_url: string
@@ -84,7 +85,8 @@ export interface Settings {
 }
 
 export interface Home {
-  sync: SyncState; syncing: boolean; not_connected?: string; totals: { songs: number; albums: number; artists: number; seconds: number; starred: number }
+  sync: SyncState; syncing: boolean; not_connected?: string; mode?: string; music_dir?: string; upload_ready?: boolean
+  totals: { songs: number; albums: number; artists: number; seconds: number; starred: number }
   jump_back?: Album[]; recently_added?: Album[]; on_this_day?: Album[]; rediscover?: Album[]; never_played?: Album[]; top_artists?: Top[]
   mixes?: Mix[]; requests?: Request[]; today?: Totals; streak?: { current: number; longest: number }
 }
@@ -107,6 +109,14 @@ export interface LyricsFileDetail { file: LyricsFile; text: string; song: Song |
 export interface LrclibMatch { id: number; artist: string; title: string; album: string; duration: number; instrumental: boolean; synced: boolean; text: string }
 export interface LyricsLibrary { writable: boolean; detail: string; music_dir: string; running: boolean; enabled: boolean; attempts: number; synced_total: number; runs: LyricsRun[] }
 export interface SubsonicLogin { enabled: boolean; server_url: string; suggested: string; username?: string; created_at?: string; last_used_at?: string; last_client?: string; password?: string }
+
+export interface NativeSource {
+  id: string; name: string; path: string; enabled: boolean; songs: number; last_scan: string; last_error: string; created_at: string; updated_at: string
+}
+export interface NativeSourcesResponse {
+  primary: { name: string; path: string; songs: number; writable: boolean; last_scan: string; last_error: string }
+  sources: NativeSource[]
+}
 
 /** How far a download from a link is (only while it runs). fraction -1 = can't tell. */
 export interface LinkProgress { fraction: number; phase: 'prepare' | 'download' | 'convert' | 'scan'; speed: number; eta: number; track: number; tracks: number }

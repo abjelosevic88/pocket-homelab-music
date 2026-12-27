@@ -5,7 +5,7 @@ import { api, V1 } from '../lib/api'
 import { useApp } from '../lib/app-context'
 import { deviceName } from '../lib/music'
 import { onLive, useLiveRefresh, usePollWhileDown } from '../lib/live'
-import type { APIToken, Connection, ImportRun, LyricsLibrary, Settings as SettingsT, SubsonicLogin, User } from '../lib/types'
+import type { APIToken, Connection, ImportRun, LyricsLibrary, NativeSource, NativeSourcesResponse, Settings as SettingsT, SubsonicLogin, User } from '../lib/types'
 import { DATE_FORMATS, TIME_FORMATS, fmtBytes, fmtDateTime, type DateFormat, type TimeFormat } from '../lib/format'
 import { Avatar, Confirm, CopyField, CoreHint, Field, Loading, Modal, Segmented, SettingRow, Spinner, Switch, Tabs, errMsg, useAsync, useIsMobile, useToast } from '../components/ui'
 import { Icon } from '../components/icons'
@@ -14,11 +14,13 @@ import { ShortcutsSheet } from '../components/ShortcutsSheet'
 import { PocketModelSelect } from '../components/PocketModelSelect'
 import { AIStatusLine, useAIStatus } from '../components/forms'
 import { PlayerBar } from '../components/PlayerBar'
+import { UploadMusicModal } from '../components/UploadMusic'
+import { MigrateNavidromeModal } from '../components/MigrateNavidrome'
 
 type TabId = 'library' | 'playback' | 'lyrics' | 'apps' | 'mixes' | 'lidarr' | 'history' | 'notifications' | 'profile' | 'people' | 'tokens' | 'data' | 'about'
 
 const TABS: { id: TabId; label: string; icon: string; sub: string }[] = [
-  { id: 'library', label: 'Library', icon: 'server', sub: 'Your music server account — Navidrome or any Subsonic server — and the library index.' },
+  { id: 'library', label: 'Library', icon: 'server', sub: 'Pocket Music’s built-in library — or your own Navidrome / Subsonic server.' },
   { id: 'playback', label: 'Playback', icon: 'headphones', sub: 'Streaming quality, volume levelling, crossfade and scrobbling.' },
   { id: 'lyrics', label: 'Lyrics', icon: 'mic', sub: 'How lyrics show while you listen, and the lyrics library that saves them next to your songs.' },
   { id: 'apps', label: 'Phone & car apps', icon: 'smartphone', sub: 'Sign in to Amperfy, Symfonium, play:Sub and other Subsonic apps with your Pocket Music account.' },
@@ -131,10 +133,12 @@ function useTester() {
 
 function Library() {
   const { toast } = useToast()
-  const { settings } = useApp()
+  const { settings, user } = useApp()
   const [c, setC] = useState<Connection | null>(null)
-  const [mode, setMode] = useState<Connection['mode']>('direct')
+  const [mode, setMode] = useState<Connection['mode']>('native')
   const [showPw, setShowPw] = useState(false)
+  const [uploadOpen, setUploadOpen] = useState(false)
+  const [migrateOpen, setMigrateOpen] = useState(false)
   const [form, setForm] = useState({ url: '', username: '', password: '' })
   const [busy, setBusy] = useState(false)
   const [sync, setSync] = useState<{ state: string; progress?: number } | null>(null)
@@ -143,6 +147,7 @@ function Library() {
   useEffect(() => onLive(ev => { if (ev.type === 'sync') { setSync(ev.data); if (ev.data.state !== 'syncing') load() } }), []) // eslint-disable-line react-hooks/exhaustive-deps
   if (!c) return <Loading />
   const coreOn = c.core
+  const isAdmin = user?.role === 'admin'
   const save = async (m = mode) => {
     setBusy(true)
     try { const x = await api.put<Connection>(`${V1}/connection`, { mode: m, ...form }); setC(x); setMode(x.mode); setForm(f => ({ ...f, password: '' })); toast(x.connected ? 'Connected — reading your library' : x.message || 'Saved', x.connected ? 'ok' : 'err') } catch (e) { toast(errMsg(e), 'err') } finally { setBusy(false) }
@@ -150,19 +155,36 @@ function Library() {
   const s = c.sync
   return (
     <div className="stack loose">
-      <Section title="Your music server" icon="server" actions={<span className={`badge ${c.connected ? 'ok' : 'warn'}`}>{c.connected ? `connected${c.via === 'core' ? ' · Pocket Core' : ''}` : 'not connected'}</span>}
-        sub="Pocket Music plays your library with your own account on the server, so playlists, loves, ratings and play counts stay yours — and the Navidrome app or any Subsonic player sees the same playlists.">
+      <Section title="Your music library" icon="server" actions={<span className={`badge ${c.connected ? 'ok' : 'warn'}`}>{c.connected ? (c.via === 'native' ? 'Pocket library' : `connected${c.via === 'core' ? ' · Pocket Core' : ''}`) : 'not connected'}</span>}
+        sub="Pocket Music can run its own built-in library straight from your music folder — no Navidrome needed — or connect to your own Navidrome / Subsonic server.">
         <div className="conn-block">
           <div className="conn-mode">
             <Segmented size="sm" value={mode} onChange={m => { setMode(m); if (m !== 'direct') save(m) }} options={[
-              ...(c.bundled ? [{ value: 'bundled' as const, label: 'Included', title: 'Your own account on the Navidrome that comes with Pocket Music' }] : []),
-              { value: 'core', label: 'Pocket Core', title: coreOn ? 'The Navidrome login Pocket Core holds for you' : 'Needs Pocket Core', disabled: !c.core_configured },
-              { value: 'direct', label: c.bundled ? 'Another server' : 'My account' }, { value: 'off', label: 'Off' }]} />
+              ...(c.native ? [{ value: 'native' as const, label: 'Pocket library', title: 'Pocket Music’s built-in engine over your music folder (no Navidrome needed)' }] : []),
+              ...(c.bundled ? [{ value: 'bundled' as const, label: 'Included Navidrome', title: 'Your own account on the Navidrome container' }] : []),
+              ...(c.core_configured ? [{ value: 'core' as const, label: 'Pocket Core', title: coreOn ? 'The Navidrome login Pocket Core holds for you' : 'Needs Pocket Core' }] : []),
+              { value: 'direct', label: c.native || c.bundled ? 'Navidrome / Subsonic' : 'My account' },
+              { value: 'off', label: 'Off' },
+            ]} />
           </div>
-          {!c.core_configured && !c.bundled && <CoreHint />}
+          {!c.core_configured && !c.bundled && !c.native && <CoreHint />}
           <div className={`conn-status ${mode === 'off' ? '' : c.connected ? 'ok' : 'bad'}`}><span className="dot" />
-            {c.connected ? <>Signed in as <b>{c.account}</b> on {c.server_type} {c.server_version}{c.via === 'core' ? ' — the login Pocket Core keeps for you (Pocket Core → Settings → My logins)' : c.via === 'bundled' ? ' — the Navidrome that comes with Pocket Music, with an account of your own' : ''}.</> : c.message}
+            {c.connected ? (
+              c.via === 'native'
+                ? <>Using <b>Pocket Music’s built-in library</b> — no Navidrome needed. Playlists, loves, ratings and plays stay yours, and phone &amp; car Subsonic apps connect under Settings → Phone &amp; car apps.</>
+                : <>Signed in as <b>{c.account}</b> on {c.server_type} {c.server_version}{c.via === 'core' ? ' — the login Pocket Core keeps for you (Pocket Core → Settings → My logins)' : c.via === 'bundled' ? ' — the Navidrome that comes with Pocket Music, with an account of your own' : ''}.</>
+            ) : c.message}
           </div>
+          {mode === 'native' && (
+            <div className="stack">
+              <p className="muted small">Music lives in <code>{c.music_dir || '/music'}</code> (e.g. <code>Artist/YYYY - Album/01. Title.flac</code>). Copy albums into that folder or upload them directly from the browser.</p>
+              <div className="row wrap">
+                {isAdmin && c.upload_ready && <button type="button" className="btn sm primary" onClick={() => setUploadOpen(true)}><Icon name="upload" size={14} />Upload music…</button>}
+                {isAdmin && c.upload_ready && <button type="button" className="btn sm" onClick={() => api.post(`${V1}/sync?scan=1`).then(() => toast('Scanning music folder'))}><Icon name="refresh" size={14} />Scan folder now</button>}
+                <button type="button" className="btn sm ghost" onClick={() => setMigrateOpen(true)}><Icon name="server" size={14} />Import from Navidrome…</button>
+              </div>
+            </div>
+          )}
           {mode === 'bundled' && c.bundled_admin && (
             <div className="stack">
               <p className="muted small">Music goes in the <code>music</code> folder next to Pocket Music's <code>docker-compose.yml</code> (or the folder set as <code>MUSIC_FOLDER</code>), as <code>Artist/YYYY - Album/NN. Title.flac</code>. New albums show up within a minute.</p>
@@ -185,22 +207,150 @@ function Library() {
         </div>
       </Section>
       {c.connected && (
-        <Section title="Library index" icon="database" sub="A copy of what your account sees — albums, artists, songs, loves — so browsing, search, mixes and stats are instant. It refreshes by itself after every scan on the server.">
+        <Section title="Library index" icon="database" sub={c.via === 'native' ? 'Every album, artist and song scanned from your music folder, indexed in SQLite for instant browsing, search, mixes and stats.' : 'A copy of what your account sees — albums, artists, songs, loves — so browsing, search, mixes and stats are instant. It refreshes by itself after every scan on the server.'}>
           {sync?.state === 'syncing' || c.syncing ? <div className="row"><Spinner /><span>Reading your library… {sync?.progress ? `${sync.progress}%` : ''}</span></div> : <>
             <div className="set-stats">
               <div className="set-stat"><Icon name="music" size={16} /><span className="set-stat-n">{s.songs.toLocaleString()}</span><span className="set-stat-l">Songs</span></div>
               <div className="set-stat"><Icon name="album" size={16} /><span className="set-stat-n">{s.albums.toLocaleString()}</span><span className="set-stat-l">Albums</span></div>
               <div className="set-stat"><Icon name="mic" size={16} /><span className="set-stat-n">{s.artists.toLocaleString()}</span><span className="set-stat-l">Artists</span></div>
             </div>
-            <p className="muted small mt-s">{s.synced_at ? `Indexed ${fmtDateTime(s.synced_at)}; server scan ${s.last_scan ? fmtDateTime(s.last_scan) : '—'}.` : 'Not indexed yet.'}{s.error ? <span className="danger-text"> {s.error}</span> : null}</p>
+            <p className="muted small mt-s">{s.synced_at ? `Indexed ${fmtDateTime(s.synced_at)}; last scan ${s.last_scan ? fmtDateTime(s.last_scan) : '—'}.` : 'Not indexed yet.'}{s.error ? <span className="danger-text"> {s.error}</span> : null}</p>
           </>}
           <div className="row wrap mt-s">
             <button type="button" className="btn sm" onClick={() => api.post(`${V1}/sync`).then(() => toast('Reading your library again'))}><Icon name="refresh" size={14} />Re-read now</button>
-            <button type="button" className="btn sm ghost" onClick={() => api.post(`${V1}/sync?scan=1`).then(() => toast('The server is scanning for new files')).catch(e => toast(errMsg(e), 'err'))}>Ask the server to scan for new files</button>
+            <button type="button" className="btn sm ghost" onClick={() => api.post(`${V1}/sync?scan=1`).then(() => toast(c.via === 'native' ? 'Scanning music folder' : 'The server is scanning for new files')).catch(e => toast(errMsg(e), 'err'))}>{c.via === 'native' ? 'Scan music folder' : 'Ask the server to scan for new files'}</button>
           </div>
         </Section>
       )}
+      {c.connected && c.via !== 'native' && c.native && (
+        <Section title="Move from Navidrome to Pocket library" icon="server"
+          sub="Ready to drop Navidrome? Copy your playlists, loves, ratings and listening history into Pocket Music’s built-in library and switch over in one click. Your Navidrome server is never changed.">
+          <div className="row wrap">
+            <button type="button" className="btn primary" onClick={() => setMigrateOpen(true)}><Icon name="server" size={15} />Move to Pocket library…</button>
+          </div>
+        </Section>
+      )}
+      {c.connected && c.via === 'native' && <MusicSourcesSection isAdmin={isAdmin} onChanged={load} />}
+      {uploadOpen && <UploadMusicModal onClose={() => { setUploadOpen(false); load() }} />}
+      {migrateOpen && <MigrateNavidromeModal onClose={() => setMigrateOpen(false)} onDone={load} />}
     </div>
+  )
+}
+
+function MusicSourcesSection({ isAdmin, onChanged }: { isAdmin: boolean; onChanged: () => void }) {
+  const { toast } = useToast()
+  const [data, setData] = useState<NativeSourcesResponse | null>(null)
+  const [name, setName] = useState('')
+  const [path, setPath] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [removing, setRemoving] = useState<NativeSource | null>(null)
+
+  const load = () => api.get<NativeSourcesResponse>(`${V1}/sources`).then(setData).catch(e => toast(errMsg(e), 'err'))
+  useEffect(() => { load() }, []) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => onLive(ev => { if (ev.type === 'sync' && ev.data.state !== 'syncing') load() }), []) // eslint-disable-line react-hooks/exhaustive-deps
+
+  const add = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!path.trim() || busy) return
+    setBusy(true)
+    try {
+      await api.post<NativeSource>(`${V1}/sources`, { name: name.trim(), path: path.trim() })
+      setName(''); setPath('')
+      toast('Folder added — scanning and merging into your library')
+      load(); onChanged()
+    } catch (e2) { toast(errMsg(e2), 'err') } finally { setBusy(false) }
+  }
+
+  const toggle = async (src: NativeSource, enabled: boolean) => {
+    try {
+      await api.put(`${V1}/sources/${src.id}`, { enabled })
+      toast(enabled ? `Enabled “${src.name}” — scanning` : `Disabled “${src.name}”`)
+      load(); onChanged()
+    } catch (e2) { toast(errMsg(e2), 'err') }
+  }
+
+  const scan = async (src: NativeSource) => {
+    try {
+      await api.post(`${V1}/sources/${src.id}/scan`)
+      toast(`Scanning “${src.name}”`)
+    } catch (e2) { toast(errMsg(e2), 'err') }
+  }
+
+  const remove = async (src: NativeSource) => {
+    try {
+      await api.del(`${V1}/sources/${src.id}`)
+      setRemoving(null)
+      toast(`Removed “${src.name}” from the library`)
+      load(); onChanged()
+    } catch (e2) { toast(errMsg(e2), 'err') }
+  }
+
+  if (!data) return null
+  return (
+    <Section title="Music folders" icon="database" sub="All enabled folders are merged into one unified library (matching artists and albums combine automatically). Additional folders are read in place — Pocket Music never modifies or deletes files in them.">
+      <div className="stack">
+        <table className="table compact">
+          <thead><tr><th>Source</th><th>Path</th><th className="right">Songs</th><th>Status</th>{isAdmin && <th />}</tr></thead>
+          <tbody>
+            <tr>
+              <td><b>{data.primary.name}</b></td>
+              <td><code>{data.primary.path}</code></td>
+              <td className="right tnum">{data.primary.songs.toLocaleString()}</td>
+              <td><span className="badge ok">{data.primary.writable ? 'primary · writable' : 'primary'}</span></td>
+              {isAdmin && <td />}
+            </tr>
+            {data.sources.map(src => (
+              <tr key={src.id}>
+                <td><b>{src.name}</b></td>
+                <td><code>{src.path}</code></td>
+                <td className="right tnum">{src.songs.toLocaleString()}</td>
+                <td>
+                  {src.last_error
+                    ? <span className="danger-text small" title={src.last_error}>{src.last_error}</span>
+                    : <span className={`badge ${src.enabled ? 'ok' : ''}`}>{src.enabled ? 'active' : 'off'}</span>}
+                </td>
+                {isAdmin && (
+                  <td className="right">
+                    <div className="row" style={{ justifyContent: 'flex-end', gap: 6 }}>
+                      <Switch checked={src.enabled} onChange={v => toggle(src, v)} label={`Enable ${src.name}`} />
+                      {src.enabled && <button type="button" className="btn sm ghost" title="Scan now" onClick={() => scan(src)}><Icon name="refresh" size={13} /></button>}
+                      <button type="button" className="btn sm ghost danger-text" title="Remove source" onClick={() => setRemoving(src)}><Icon name="x" size={13} /></button>
+                    </div>
+                  </td>
+                )}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+
+        {isAdmin && (
+          <form className="stack mt-s" onSubmit={add}>
+            <div className="two-col">
+              <Field label="Folder path" help="Path inside the container (mount host folders in docker-compose.yml first, e.g. /sources/vinyl).">
+                <input value={path} onChange={e => setPath(e.target.value)} placeholder="/sources/extra-music" disabled={busy} />
+              </Field>
+              <Field label="Label (optional)" help="Defaults to the folder name.">
+                <input value={name} onChange={e => setName(e.target.value)} placeholder="Vinyl rips" disabled={busy} />
+              </Field>
+            </div>
+            <div className="row">
+              <button type="submit" className="btn sm primary" disabled={busy || !path.trim()}>
+                {busy ? <Spinner /> : <Icon name="plus" size={14} />}Add folder
+              </button>
+            </div>
+          </form>
+        )}
+      </div>
+      {removing && (
+        <Confirm
+          title={`Remove “${removing.name}”?`}
+          message={`Removes ${removing.songs.toLocaleString()} indexed songs from Pocket Music. The actual files in ${removing.path} are never touched.`}
+          confirmLabel="Remove"
+          onCancel={() => setRemoving(null)}
+          onConfirm={() => remove(removing)}
+        />
+      )}
+    </Section>
   )
 }
 
@@ -314,14 +464,21 @@ function LyricsLibrarySection() {
 
 // ---------- phone & car apps ----------
 
-const APPS: { name: string; where: string }[] = [
-  { name: 'Amperfy', where: 'iPhone, iPad, Mac' }, { name: 'play:Sub', where: 'iPhone, CarPlay' }, { name: 'Substreamer', where: 'iPhone, Android' },
-  { name: 'Symfonium', where: 'Android, Android Auto' }, { name: 'Tempo', where: 'Android' }, { name: 'Ultrasonic', where: 'Android' },
-  { name: 'Feishin', where: 'Mac, Windows, Linux' }, { name: 'Sonixd', where: 'Mac, Windows, Linux' },
+const APPS: { name: string; where: string; api: string }[] = [
+  { name: 'Feishin', where: 'Mac, Windows, Linux', api: 'Navidrome or Subsonic' },
+  { name: 'Symfonium', where: 'Android, Android Auto', api: 'Navidrome or Subsonic' },
+  { name: 'Supersonic', where: 'Mac, Windows, Linux', api: 'Navidrome or Subsonic' },
+  { name: 'Sonixd', where: 'Mac, Windows, Linux', api: 'Navidrome or Subsonic' },
+  { name: 'Amperfy', where: 'iPhone, iPad, Mac', api: 'Subsonic' },
+  { name: 'play:Sub', where: 'iPhone, CarPlay', api: 'Subsonic' },
+  { name: 'Substreamer', where: 'iPhone, Android', api: 'Subsonic' },
+  { name: 'Tempo', where: 'Android', api: 'Subsonic' },
+  { name: 'Ultrasonic', where: 'Android', api: 'Subsonic' },
 ]
 
 function PhoneApps() {
   const { toast } = useToast()
+  const { f, save, isAdmin } = useSettingsForm()
   const [info, setInfo] = useState<SubsonicLogin | null>(null)
   const [name, setName] = useState('')
   const [busy, setBusy] = useState(false)
@@ -333,10 +490,11 @@ function PhoneApps() {
     try { const x = await api.post<SubsonicLogin>(`${V1}/subsonic/password`, { username: name }); setInfo(x); toast(info.enabled ? 'New password made — the old one stopped working' : 'Your app login is ready') } catch (e) { toast(errMsg(e), 'err') } finally { setBusy(false) }
   }
   const server = info.server_url || window.location.origin
+  const ndOn = f?.navidrome_api !== false
   return (
     <div className="stack loose">
       <Section title="Your app login" icon="smartphone" actions={<span className={`badge ${info.enabled ? 'ok' : ''}`}>{info.enabled ? 'on' : 'off'}</span>}
-        sub="Pocket Music speaks the Subsonic language, so any Subsonic app can play your library through it — with this login, not your music server password. Plays from those apps count in your history, stats and mixes here, and they see your playlists and loves.">
+        sub="Pocket Music speaks both the OpenSubsonic API (/rest/*) and the Navidrome API (/auth/login + /api/*), so any Subsonic or Navidrome app can connect with this login. Plays from those apps count in your history, stats and mixes here, and they see your playlists and loves.">
         {info.enabled ? <>
           <Field label="Server"><CopyField value={server} label="Server address" /></Field>
           <Field label="User name"><CopyField value={info.username || ''} label="User name" /></Field>
@@ -355,10 +513,16 @@ function PhoneApps() {
         {off && <Confirm confirmLabel="Turn off" title="Turn off app sign-in?" message="Apps signed in with this login stop playing until you make a new password." onCancel={() => setOff(false)}
           onConfirm={async () => { await api.del(`${V1}/subsonic`); setOff(false); setInfo({ ...info, enabled: false, password: undefined }) }} />}
       </Section>
-      <Section title="Setting up an app" icon="info" sub="Add a server of type Subsonic (or Navidrome) with the address, user name and password above. Leave “legacy authentication” off.">
+      <Section title="Navidrome API compatibility" icon="server" actions={<span className={`badge ${ndOn ? 'ok' : ''}`}>{ndOn ? 'on' : 'off'}</span>}
+        sub="Expose Navidrome’s REST API (/auth/login, /api/album, /api/artist, /api/song, /api/playlist…) so apps that connect to a Navidrome server (Feishin, Supersonic, Symfonium, Sonixd…) can use Pocket Music directly without running Navidrome.">
+        <SettingRow title="Enable Navidrome API layer" help={isAdmin ? 'Clients sign in with the app username and password above. Turning this off disables /auth/login and /api/* (Subsonic /rest/* keeps working).' : 'Box-wide setting controlled by an admin.'}>
+          <Switch checked={ndOn} disabled={!isAdmin} onChange={v => save({ navidrome_api: v })} label="Enable Navidrome API layer" />
+        </SettingRow>
+      </Section>
+      <Section title="Setting up an app" icon="info" sub="Add a server of type Navidrome or Subsonic with the address, user name and password above. Leave “legacy authentication” off.">
         <table className="table compact">
-          <thead><tr><th>App</th><th>Runs on</th></tr></thead>
-          <tbody>{APPS.map(a => <tr key={a.name}><td><b>{a.name}</b></td><td className="muted">{a.where}</td></tr>)}</tbody>
+          <thead><tr><th>App</th><th>Runs on</th><th>Server type</th></tr></thead>
+          <tbody>{APPS.map(a => <tr key={a.name}><td><b>{a.name}</b></td><td className="muted">{a.where}</td><td className="muted">{a.api}</td></tr>)}</tbody>
         </table>
         <p className="muted small mt-s">The address only answers where this box is reachable (at home or over your VPN). For offline listening use the app's own downloads — or Pocket Music's (album menu → Download).</p>
       </Section>
@@ -664,7 +828,9 @@ function About() {
     ['Runtime', `${String(data.go)} · ${String(data.os)}/${String(data.arch)}`],
     ['Time zone', String(data.timezone)],
     ['Sign-in', String(data.auth_mode)],
-    ['Music server', data.navidrome_url ? <code key="n">{String(data.navidrome_url)}</code> : 'each person enters their own'],
+    ['Library driver', <code key="drv">{String(data.library_driver || 'native')}</code>],
+    ...(data.music_dir ? [['Music folder', <code key="md">{String(data.music_dir)}</code>] as [string, React.ReactNode]] : []),
+    ['Music server', data.navidrome_url ? <code key="n">{String(data.navidrome_url)}</code> : 'built-in Pocket library (or per-person server)'],
     ['Pocket Core', core.configured ? (core.registered ? <span key="c">registered at <code>{core.url}</code></span> : <span key="c" className="danger-text">not registered: {core.error}</span>) : 'not configured'],
     ['Database', <span key="db"><code>{String(data.db_path)}</code> · {fmtBytes(Number(data.db_bytes))}</span>],
     ['People', `${counts.users ?? 0} accounts on this box`],
@@ -675,7 +841,7 @@ function About() {
         <img src="/favicon.svg" alt="" width={48} height={48} />
         <div>
           <h3>Pocket Music</h3>
-          <p className="muted small">Your music library, played anywhere. Navidrome (or any Subsonic server) keeps the files and streams them; Pocket Music adds the player, your listening history and stats, daily mixes and radio, smart playlists every Subsonic app sees, synced lyrics, and Lidarr for the albums you’re missing. One binary, one SQLite file.</p>
+          <p className="muted small">Your music library, played anywhere. Runs standalone with Pocket Music’s built-in engine (or optionally on top of Navidrome / any Subsonic server), with listening history and stats, daily mixes and radio, smart playlists every Subsonic app sees, synced lyrics, and Lidarr for the albums you’re missing. One binary, one SQLite file.</p>
         </div>
       </div>
       <div className="set-stats">

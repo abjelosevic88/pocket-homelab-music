@@ -48,8 +48,8 @@ func (s *Server) publicSettings(ctx context.Context, u *store.User, st store.Set
 		"lyrics_prefer": st.LyricsPrefer, "lyrics_size": st.LyricsSize, "lyrics_auto": st.LyricsAuto, "mixes_to_server": st.MixesToServer,
 		"lyrics_writer": st.LyricsWriter, "lyrics_hour": st.LyricsHour, "lyrics_retry_days": st.LyricsRetryDays, "lyrics_plain": st.LyricsPlain,
 		"lyrics_delay_ms": st.LyricsDelayMS, "lyrics_order": st.LyricsOrder, "lyrics_notify": st.LyricsNotify, "lyrics_rescan": st.LyricsRescan,
-		"lyrics_library": s.cfg.MusicDir != "",
-		"ai_provider":    st.AIProvider, "ai_pocket_model": st.AIPocketModel, "openai_api_key": mask(st.OpenAIKey), "openai_model": st.OpenAIModel, "openai_base_url": st.OpenAIBaseURL,
+		"lyrics_library": s.cfg.MusicDir != "", "navidrome_api": st.NavidromeAPI,
+		"ai_provider": st.AIProvider, "ai_pocket_model": st.AIPocketModel, "openai_api_key": mask(st.OpenAIKey), "openai_model": st.OpenAIModel, "openai_base_url": st.OpenAIBaseURL,
 		"setup_complete": st.SetupComplete, "base_url": s.cfg.BaseURL, "navidrome_url": s.cfg.NavidromeURL != "", "navidrome_public_url": s.cfg.NavidromePublicURL,
 	}
 }
@@ -154,6 +154,7 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 	boxChanged := false
 	if isAdmin {
 		before := cur
+		boolIn("navidrome_api", &cur.NavidromeAPI, in.NavidromeAPI)
 		boolIn("lyrics_writer", &cur.LyricsWriter, in.LyricsWriter)
 		intIn("lyrics_hour", &cur.LyricsHour, in.LyricsHour, 0, 23)
 		intIn("lyrics_retry_days", &cur.LyricsRetryDays, in.LyricsRetryDays, 1, 365)
@@ -318,6 +319,7 @@ func (s *Server) handleSystemInfo(w http.ResponseWriter, r *http.Request) {
 		"auth_mode": s.cfg.AuthMode, "data_dir": s.cfg.DataDir, "db_path": s.cfg.DBPath, "db_bytes": size,
 		"uptime": time.Since(s.started).Round(time.Second).String(), "timezone": time.Now().Location().String(),
 		"counts": s.store.CountsFor(r.Context(), actorID(r.Context())), "navidrome_url": s.cfg.NavidromeURL,
+		"library_driver": s.cfg.LibraryDriver, "music_dir": s.cfg.MusicDir,
 	})
 }
 

@@ -258,6 +258,10 @@ type Settings struct {
 	// Daily mixes also written as playlists on the music server (for Subsonic apps).
 	MixesToServer bool `json:"mixes_to_server"`
 
+	// Navidrome API compatibility layer (/auth/login + /api/*) for apps like Feishin,
+	// Supersonic and Symfonium (box-wide, admins).
+	NavidromeAPI bool `json:"navidrome_api"`
+
 	// The lyrics library (box-wide, admins): synced lyrics fetched from LRCLIB
 	// and saved as .lrc files next to the songs, so every player shows them.
 	LyricsWriter    bool   `json:"lyrics_writer"`

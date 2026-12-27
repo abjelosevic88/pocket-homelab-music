@@ -537,6 +537,13 @@ func (s *Server) handleCover(w http.ResponseWriter, r *http.Request) {
 	if mc == nil {
 		return
 	}
+	if mc.native {
+		if !s.native.ServeCover(w, r, id, queryInt(r, "size")) {
+			w.Header().Set("Cache-Control", "private, max-age=600")
+			writeErr(w, http.StatusNotFound, "no cover")
+		}
+		return
+	}
 	p := url.Values{"id": {id}}
 	if size := queryInt(r, "size"); size > 0 {
 		p.Set("size", strconv.Itoa(min(size, 1500)))
@@ -583,6 +590,14 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := r.URL.Query()
+	if mc.native {
+		if err := s.native.ServeStream(w, r, id, q.Get("q"), q.Get("format"), queryInt(r, "offset")); err != nil {
+			if r.Context().Err() == nil {
+				writeErr(w, http.StatusNotFound, "song not found")
+			}
+		}
+		return
+	}
 	p := url.Values{"id": {id}}
 	quality := q.Get("q")
 	if br, err := strconv.Atoi(quality); err == nil && br >= 32 && br <= 320 {
@@ -647,6 +662,12 @@ func (s *Server) handleDownload(w http.ResponseWriter, r *http.Request) {
 	if mc == nil {
 		return
 	}
+	if mc.native {
+		if err := s.native.ServeDownload(w, r, id); err != nil {
+			writeErr(w, http.StatusNotFound, "song not found")
+		}
+		return
+	}
 	res, err := mc.c.Open(r.Context(), "download", url.Values{"id": {id}}, r.Header)
 	if err != nil {
 		writeErr(w, http.StatusBadGateway, "music server unreachable")
@@ -686,7 +707,7 @@ func (s *Server) handleServerNowPlaying(w http.ResponseWriter, r *http.Request) 
 	}
 	out := []entry{}
 	for _, e := range es {
-		if !strings.EqualFold(e.Username, mc.c.User) || e.PlayerName == subsonic.ClientName {
+		if !strings.EqualFold(e.Username, mc.account) || e.PlayerName == subsonic.ClientName {
 			continue
 		}
 		out = append(out, entry{Song: indexSong(e.Song), Player: e.PlayerName, MinutesAgo: e.MinutesAgo})

@@ -171,6 +171,11 @@ func (s *Server) handleGateway(w http.ResponseWriter, r *http.Request) {
 		go s.store.TouchSubsonicLogin(context.Background(), u.ID, client)
 	}
 
+	if mc.native {
+		s.handleNativeGateway(w, r, u, mc, method, q, client)
+		return
+	}
+
 	switch method {
 	case "scrobble":
 		s.gatewayScrobble(ctx, u, mc, q, client)
@@ -184,14 +189,14 @@ func (s *Server) handleGateway(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	// the app knows the person by their Pocket user name; the server by its own
-	if name := out.Get("username"); name != "" && !strings.EqualFold(name, mc.c.User) {
+	if name := out.Get("username"); name != "" && !strings.EqualFold(name, mc.sub.User) {
 		if l, err := s.store.GetSubsonicLogin(ctx, u.ID); err == nil && strings.EqualFold(l.Username, name) {
-			out.Set("username", mc.c.User)
+			out.Set("username", mc.sub.User)
 		}
 	}
 	salt := store.RandomToken(6)
-	h := md5.Sum([]byte(mc.c.Password + salt))
-	out.Set("u", mc.c.User)
+	h := md5.Sum([]byte(mc.sub.Password + salt))
+	out.Set("u", mc.sub.User)
 	out.Set("t", hex.EncodeToString(h[:]))
 	out.Set("s", salt)
 	if out.Get("v") == "" {
@@ -200,7 +205,7 @@ func (s *Server) handleGateway(w http.ResponseWriter, r *http.Request) {
 	if out.Get("c") == "" {
 		out.Set("c", subsonic.ClientName)
 	}
-	target := mc.c.Base + "/rest/" + method
+	target := mc.sub.Base + "/rest/" + method
 	var req *http.Request
 	if gatewayStreams[method] {
 		req, err = http.NewRequestWithContext(ctx, http.MethodGet, target+"?"+out.Encode(), nil)
@@ -222,7 +227,7 @@ func (s *Server) handleGateway(w http.ResponseWriter, r *http.Request) {
 			req.Header.Set(k, v)
 		}
 	}
-	res, err := mc.c.Stream.Do(req)
+	res, err := mc.sub.Stream.Do(req)
 	if err != nil {
 		if ctx.Err() == nil {
 			gatewayError(w, f, 0, "the music server did not answer")

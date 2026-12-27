@@ -44,7 +44,16 @@ type Config struct {
 	OIDCName         string // button label
 	OIDCAutoCreate   bool   // unknown emails get a member account
 
-	// The music server (Navidrome or any OpenSubsonic server). Each person
+	// LibraryDriver selects where the music library lives (LIBRARY_DRIVER):
+	// "native" (the built-in Pocket library), "navidrome-bundled" or
+	// "navidrome-external". Unset picks bundled when COMPOSE_PROFILES has
+	// navidrome or NAVIDROME_BUNDLED is set, external when NAVIDROME_URL is
+	// set, and native otherwise.
+	LibraryDriver   string
+	ComposeProfiles string
+
+	// The music server (Navidrome or any OpenSubsonic server). Optional when
+	// using the built-in Pocket library (LIBRARY_DRIVER=native). Each person
 	// signs in with their own account; with Pocket Core the account can come
 	// from Core instead.
 	NavidromeURL       string
@@ -77,6 +86,9 @@ type Config struct {
 	// Where the music library is mounted read-write (the same folder the music
 	// server reads): the lyrics library writes .lrc files next to the songs.
 	MusicDir string
+	// Optional comma-separated additional read-in-place music folders to merge
+	// into the built-in Pocket library (also configurable in Settings → Library).
+	ExtraMusicDirs []string
 	// A yt-dlp to use for "From a link" downloads ("" = the app keeps its own copy, updated daily).
 	YTDLP string
 	// How often each person's library index is checked for a new scan.
@@ -169,6 +181,8 @@ func Load() (*Config, error) {
 		OIDCName:             env("OIDC_NAME", "single sign-on"),
 		OIDCAutoCreate:       envBool("OIDC_AUTO_CREATE", true),
 
+		LibraryDriver:      strings.ToLower(strings.TrimSpace(env("LIBRARY_DRIVER", ""))),
+		ComposeProfiles:    env("COMPOSE_PROFILES", ""),
 		NavidromeURL:       strings.TrimRight(env("NAVIDROME_URL", ""), "/"),
 		NavidromePublicURL: strings.TrimRight(env("NAVIDROME_PUBLIC_URL", ""), "/"),
 		NavidromeBundled:   bundledMode(env("NAVIDROME_BUNDLED", "")),
@@ -185,6 +199,7 @@ func Load() (*Config, error) {
 		OpenAIBaseURL:   strings.TrimRight(env("OPENAI_BASE_URL", ""), "/"),
 		LyricsURL:       strings.TrimRight(env("LYRICS_URL", "https://lrclib.net"), "/"),
 		MusicDir:        strings.TrimRight(env("MUSIC_DIR", ""), "/"),
+		ExtraMusicDirs:  splitPaths(env("EXTRA_MUSIC_DIRS", "")),
 		ArtistPictures:  env("ARTIST_PICTURES", "on") != "off",
 		FanartAPIKey:    env("FANART_API_KEY", ""),
 		FanartClientKey: env("FANART_CLIENT_KEY", ""),
@@ -216,6 +231,35 @@ func Load() (*Config, error) {
 	if strings.EqualFold(c.LyricsURL, "off") {
 		c.LyricsURL = ""
 	}
+	switch c.LibraryDriver {
+	case "", "native", "navidrome-bundled", "navidrome-external":
+	default:
+		return nil, fmt.Errorf("LIBRARY_DRIVER must be one of native, navidrome-bundled, navidrome-external (got %q)", c.LibraryDriver)
+	}
+	if c.LibraryDriver == "" {
+		switch {
+		case hasProfile(c.ComposeProfiles, "navidrome") || c.NavidromeBundled != "":
+			c.LibraryDriver = "navidrome-bundled"
+		case c.NavidromeURL != "":
+			c.LibraryDriver = "navidrome-external"
+		default:
+			c.LibraryDriver = "native"
+		}
+	}
+	switch c.LibraryDriver {
+	case "navidrome-bundled":
+		if c.NavidromeBundled == "" {
+			c.NavidromeBundled = "auto"
+		}
+		if c.NavidromeURL == "" {
+			c.NavidromeURL = "http://navidrome:4533"
+		}
+	case "native":
+		c.NavidromeBundled = ""
+		if c.MusicDir == "" {
+			c.MusicDir = strings.TrimRight(dataDir, "/") + "/music"
+		}
+	}
 	if c.NavidromeBundled != "" && c.NavidromeURL == "" {
 		return nil, fmt.Errorf("NAVIDROME_BUNDLED needs NAVIDROME_URL (the bundled Navidrome's address, e.g. http://navidrome:4533)")
 	}
@@ -223,6 +267,28 @@ func Load() (*Config, error) {
 		c.SyncEvery = time.Minute
 	}
 	return c, nil
+}
+
+func hasProfile(profiles, want string) bool {
+	for _, p := range strings.Split(profiles, ",") {
+		if strings.EqualFold(strings.TrimSpace(p), want) {
+			return true
+		}
+	}
+	return false
+}
+
+func splitPaths(raw string) []string {
+	if raw == "" {
+		return nil
+	}
+	var out []string
+	for _, p := range strings.Split(raw, ",") {
+		if p = strings.TrimSpace(p); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
 }
 
 func bundledMode(v string) string {

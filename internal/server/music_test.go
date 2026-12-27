@@ -123,9 +123,25 @@ func (f *fakeSubsonic) serve(w http.ResponseWriter, r *http.Request) {
 		reply(map[string]any{"playlist": map[string]any{"id": id, "name": q.Get("name"), "owner": user}})
 	case "updatePlaylist", "startScan", "star", "unstar", "setRating":
 		reply(map[string]any{})
+	case "getPlaylists":
+		var pls []map[string]any
+		for id, ids := range f.playlists {
+			if f.owners[id] == user {
+				pls = append(pls, map[string]any{"id": id, "name": "Mix " + id, "owner": user, "songCount": len(ids)})
+			}
+		}
+		reply(map[string]any{"playlists": map[string]any{"playlist": pls}})
 	case "getPlaylist":
 		if ids, ok := f.playlists[q.Get("id")]; ok && f.owners[q.Get("id")] == user {
-			reply(map[string]any{"playlist": map[string]any{"id": q.Get("id"), "songCount": len(ids)}})
+			var entries []subsonic.Song
+			for _, sid := range ids {
+				for _, s := range mine {
+					if s.ID == sid {
+						entries = append(entries, s)
+					}
+				}
+			}
+			reply(map[string]any{"playlist": map[string]any{"id": q.Get("id"), "name": "Mix " + q.Get("id"), "owner": user, "songCount": len(ids), "entry": entries}})
 			return
 		}
 		fail(70, "not found")

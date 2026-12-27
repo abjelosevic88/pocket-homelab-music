@@ -1,6 +1,6 @@
 <p align="center"><img src="web/public/favicon.svg" width="72" alt=""></p>
 <h1 align="center">Pocket Music</h1>
-<p align="center">Your music library, played anywhere: a player for the whole household on top of Navidrome, with your listening history and stats, daily mixes and radio, smart playlists every Subsonic app sees, synced lyrics, “make me a mix” from a sentence, the albums you’re missing fetched through Lidarr, and YouTube links saved into the library as proper albums.<br>Comes with its own Navidrome, set up for you — or works with yours.</p>
+<p align="center">Your music library, played anywhere: a player for the whole household with its own built-in music library (no Navidrome required) — or optionally on top of Navidrome — with listening history and stats, daily mixes and radio, smart playlists every Subsonic app sees, synced lyrics, “make me a mix” from a sentence, browser uploads, missing albums fetched through Lidarr, and YouTube links saved into the library as proper albums.</p>
 <p align="center">
   <a href="https://github.com/abjelosevic88/pocket-homelab-music/actions"><img src="https://github.com/abjelosevic88/pocket-homelab-music/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
   <a href="https://github.com/abjelosevic88/pocket-homelab-music/pkgs/container/pocket-homelab-music"><img src="https://img.shields.io/badge/ghcr.io-amd64%20%7C%20arm64%20%7C%20armv7-blue" alt="image"></a>
@@ -52,20 +52,20 @@ you listen to, making something new from your own shelves every day, telling you
 your music to the rest of your Pocket apps. Keep using any Subsonic app alongside: playlists, smart playlists, loves
 and play counts show up there too. More in [docs/design.md](docs/design.md).
 
-## Navidrome included, or bring your own
+## Built-in Pocket library, or optional Navidrome
 
-**No music server yet?** Pocket Music can bring its own Navidrome, and you never have to open it:
+**Just want one container with no Navidrome?** By default Pocket Music runs its own **built-in Pocket library** ([docs/native-library.md](docs/native-library.md)):
 
-- It runs next to Pocket Music with no port of its own, over the same music folder. Only the app talks to it.
-- On the first start Pocket Music makes Navidrome's first account for you.
-- Everyone who signs in to Pocket Music gets their own Navidrome account automatically, so playlists, loves and play
-  counts stay theirs. Phone and car apps sign in through Pocket Music's own Subsonic address.
-- New albums show up within a minute.
+- One container, one SQLite database, zero extra services.
+- Copy albums into your `music` folder, upload them right in the browser (**+ New → Upload music…**), or save them from links.
+- Everyone gets their own playlists, loves, ratings, listening history, stats and mixes.
+- Phone and car Subsonic apps (Amperfy, Symfonium, play:Sub…) still connect directly to Pocket Music under **Settings → Phone & car apps**.
 
-**Already run Navidrome?** Point Pocket Music at it instead. It never changes a Navidrome that already has accounts;
-everyone signs in with their own account there.
+**Want Navidrome alongside?** Navidrome stays 100% optional (just like Immich in Pocket Photos):
+- **Bundled Navidrome:** run with `COMPOSE_PROFILES=navidrome` — Pocket Music sets up Navidrome and creates each person's account automatically.
+- **Your own Navidrome / Subsonic server:** set `NAVIDROME_URL` (or connect under **Settings → Library → Navidrome / Subsonic**). Pocket Music never changes a Navidrome that already has accounts.
 
-The same [docker-compose.yml](docker-compose.yml) does both: the bundled Navidrome is its `navidrome` profile.
+The same [docker-compose.yml](docker-compose.yml) does all three (`LIBRARY_DRIVER=native | navidrome-bundled | navidrome-external`).
 
 ## What it does
 
@@ -142,23 +142,28 @@ In [Pocket Core](https://github.com/abjelosevic88/pocket-homelab-core), go to **
 It installs Pocket Music with its own Navidrome, creates a `music` folder in the app's folder, and signs everyone in
 with Pocket Core. Copy your albums in, and that's all.
 
-### With its own Navidrome (Docker Compose)
+### Standalone Pocket library (Docker Compose — default)
 
-Download [docker-compose.yml](docker-compose.yml) and [.env.example](.env.example) (save it as `.env` and set
-`BASE_URL`), then:
+Download [docker-compose.yml](docker-compose.yml) and [.env.example](.env.example) (save it as `.env` and set `BASE_URL`), then:
 
 ```sh
 mkdir -p music                       # or set MUSIC_FOLDER in .env to your music folder
-docker compose up -d                 # .env has COMPOSE_PROFILES=navidrome: the app and Navidrome start together
+docker compose up -d                 # starts just Pocket Music with its built-in library
+```
+
+- Upload albums from the browser (**+ New → Upload music…**) or copy files into `music` (`Artist/YYYY - Album/01. Title.flac`).
+- Phone and car apps use Pocket Music's own Subsonic address (**Settings → Phone & car apps**).
+
+### With its own Navidrome (optional)
+
+Set `COMPOSE_PROFILES=navidrome` in `.env` (or pass it on the command line):
+
+```sh
+COMPOSE_PROFILES=navidrome docker compose up -d
 ```
 
 - Pocket Music makes Navidrome's first account a few seconds after the first start.
-- Albums go in `music` as `Artist/YYYY - Album/NN. Title.flac` (any layout Navidrome reads works). Navidrome notices
-  new albums within a minute, and rescans every hour anyway.
-- Lyrics and "Add from a link" write into the same folder.
-- Navidrome has no port of its own. Phone and car apps use Pocket Music's own Subsonic address (Settings → Phone &
-  car apps). For Navidrome's web player, uncomment `4533` under `ports` in the compose file; the user is
-  `pocket-music`, and admins find the password under Settings → Library.
+- Navidrome has no port of its own; uncomment `4533` under `ports` to expose Navidrome's own web player (`pocket-music`, password under Settings → Library as an admin).
 
 ### With the Navidrome you already run
 

@@ -38,8 +38,53 @@ func (s *Server) syncSoon(uid int64, force bool) {
 	}()
 }
 
+// scanNativeSoon incrementally scans MUSIC_DIR and refreshes every native user's index.
+func (s *Server) scanNativeSoon() {
+	if s.native == nil {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Hour)
+		defer cancel()
+		if _, err := s.native.Scan(ctx); err != nil {
+			s.log.Warn("native library scan", "err", err)
+			return
+		}
+		s.syncNativeUsers(ctx)
+	}()
+}
+
+// syncNativeUsers refreshes the library index for every user currently on the native engine.
+func (s *Server) syncNativeUsers(ctx context.Context) {
+	ids, err := s.store.SettingsUsers(ctx)
+	if err != nil {
+		return
+	}
+	for _, id := range ids {
+		if ctx.Err() != nil {
+			return
+		}
+		u, err := s.store.GetUser(ctx, id)
+		if err != nil {
+			continue
+		}
+		mc, err := s.musicFor(ctx, u)
+		if err != nil || !mc.native {
+			continue
+		}
+		if err := s.syncUser(ctx, id, true); err != nil {
+			s.log.Warn("native user sync", "user", id, "err", err)
+		}
+	}
+}
+
 // syncAll checks everybody's index (janitor).
 func (s *Server) syncAll(ctx context.Context) {
+	if s.native != nil {
+		if _, err := s.native.Scan(ctx); err != nil {
+			s.log.Warn("native library scan", "err", err)
+		}
+	}
 	ids, err := s.store.SettingsUsers(ctx)
 	if err != nil {
 		return
@@ -77,6 +122,9 @@ func (s *Server) syncUser(ctx context.Context, uid int64, force bool) error {
 	if err != nil {
 		return err
 	}
+	if mc.native {
+		return s.syncNativeUser(ctx, u, mc, force)
+	}
 	st := s.store.Sync(ctx, uid)
 	scan, err := mc.c.ScanStatus(ctx)
 	if err != nil {
@@ -94,6 +142,75 @@ func (s *Server) syncUser(ctx context.Context, uid int64, force bool) error {
 		return nil
 	}
 	return s.rebuildIndex(ctx, u, mc, scan)
+}
+
+func (s *Server) syncNativeUser(ctx context.Context, u *store.User, mc *musicConn, force bool) error {
+	uid := u.ID
+	_, _, lastScan, _ := s.native.Status()
+	if force || lastScan == "" {
+		if _, err := s.native.Scan(ctx); err != nil {
+			s.store.SetSyncState(ctx, uid, "error", 0, err.Error())
+			return err
+		}
+		_, _, lastScan, _ = s.native.Status()
+	}
+	st := s.store.Sync(ctx, uid)
+	if !force && st.ServerKey == mc.key && st.LastScan == lastScan && st.SyncedAt != "" {
+		return nil
+	}
+
+	started := time.Now()
+	s.store.SetSyncState(ctx, uid, "syncing", 10, "")
+	s.hub.send(uid, "sync", map[string]any{"state": "syncing", "progress": 10})
+	fail := func(err error) error {
+		s.store.SetSyncState(ctx, uid, "error", 0, err.Error())
+		s.hub.send(uid, "sync", map[string]any{"state": "error", "error": err.Error()})
+		return err
+	}
+
+	songs, albums, artists, err := s.native.BuildCatalog(ctx, uid)
+	if err != nil {
+		return fail(err)
+	}
+	s.store.SetSyncState(ctx, uid, "syncing", 70, "")
+	w, err := s.store.BeginLibrary(ctx, uid)
+	if err != nil {
+		return fail(err)
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			w.Rollback()
+		}
+	}()
+	for _, so := range songs {
+		if err := w.Song(ctx, so); err != nil {
+			return fail(err)
+		}
+	}
+	for _, a := range albums {
+		if err := w.Album(ctx, a); err != nil {
+			return fail(err)
+		}
+	}
+	for _, a := range artists {
+		if err := w.Artist(ctx, a); err != nil {
+			return fail(err)
+		}
+	}
+	if err := w.Commit(ctx, mc.key, lastScan); err != nil {
+		return fail(err)
+	}
+	committed = true
+	s.fetchArtistPictures(artists)
+	if uid == s.store.OwnerID(ctx) {
+		s.demoListens(ctx, uid)
+	}
+	linked, _ := s.store.RelinkListens(ctx, uid)
+	nst := s.store.Sync(ctx, uid)
+	s.log.Info("native library index rebuilt", "user", u.Email, "songs", nst.Songs, "albums", nst.Albums, "artists", nst.Artists, "relinked_plays", linked, "took", time.Since(started).Round(time.Millisecond).String())
+	s.hub.send(uid, "sync", map[string]any{"state": "idle", "progress": 100, "songs": nst.Songs, "albums": nst.Albums, "artists": nst.Artists})
+	return nil
 }
 
 func (s *Server) refreshStars(ctx context.Context, uid int64, mc *musicConn) {

@@ -14,6 +14,7 @@ import { ShortcutsSheet } from './ShortcutsSheet'
 import { PlayerBar, usePlayerKeys } from './PlayerBar'
 import { MakeMixModal, NewPlaylistModal } from './forms'
 import { LinkDownloadModal } from './LinkDownload'
+import { UploadMusicModal } from './UploadMusic'
 import { Avatar, type MenuItem, MenuButton, errMsg, modalOpen, useIsMobile, useMediaQuery, useToast } from './ui'
 import { AskButton } from './AskButton'
 
@@ -29,7 +30,7 @@ export function useCrumb(title: string | undefined) {
   useEffect(() => { set(title || ''); return () => set('') }, [title, set])
 }
 
-export type CreateKind = 'mix' | 'playlist' | 'smart' | 'shuffle' | 'request' | 'link'
+export type CreateKind = 'mix' | 'playlist' | 'smart' | 'shuffle' | 'request' | 'link' | 'upload'
 /** Open a create dialog from anywhere (a page's button). */
 export const openCreate = (k: CreateKind) => window.dispatchEvent(new CustomEvent('pmu:create', { detail: k }))
 
@@ -41,8 +42,9 @@ export function createItems(onCreate: (k: CreateKind) => void, admin: boolean): 
     { label: 'New playlist', icon: 'playlist', onSelect: () => onCreate('playlist') },
     { label: 'New smart playlist', icon: 'zap', onSelect: () => onCreate('smart') },
     'sep',
-    { label: 'Request an album', icon: 'download', onSelect: () => onCreate('request') },
+    { label: 'Upload music…', icon: 'upload', onSelect: () => onCreate('upload'), disabled: !admin, hint: admin ? undefined : 'admins' },
     { label: 'Add from a link…', icon: 'link', onSelect: () => onCreate('link'), disabled: !admin, hint: admin ? undefined : 'admins' },
+    { label: 'Request an album', icon: 'download', onSelect: () => onCreate('request') },
   ]
 }
 
@@ -158,6 +160,7 @@ export default function Layout() {
         {shortcuts && <ShortcutsSheet onClose={() => setShortcuts(false)} />}
         {modal === 'mix' && <MakeMixModal onClose={() => setModal(null)} />}
         {modal === 'link' && <LinkDownloadModal onClose={() => setModal(null)} />}
+        {modal === 'upload' && <UploadMusicModal onClose={() => setModal(null)} />}
         {modal === 'playlist' && <NewPlaylistModal onClose={() => setModal(null)} onSaved={p => { setModal(null); load(); navigate(`/playlists/${p.id}`) }} />}
       </div>
     </CrumbCtx.Provider>

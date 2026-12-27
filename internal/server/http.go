@@ -42,6 +42,37 @@ func (s *Server) Router() http.Handler {
 	// Subsonic apps sign in here with a Pocket Music app password (gateway.go)
 	r.HandleFunc("/rest/*", s.handleGateway)
 
+	// Navidrome API compatibility layer for apps like Feishin, Supersonic & Symfonium (navidrome_api.go)
+	r.Get("/ping", s.handleNDPing)
+	r.Post("/auth/login", s.handleNDLogin)
+	r.Group(func(r chi.Router) {
+		r.Use(s.requireNavidromeEnabled)
+		r.Use(s.requireNavidromeAuth)
+		r.Get("/api/keepalive/keepalive", s.handleNDKeepalive)
+		r.Get("/api/song", s.handleNDSongs)
+		r.Get("/api/song/{id}", s.handleNDSong)
+		r.Get("/api/album", s.handleNDAlbums)
+		r.Get("/api/album/{id}", s.handleNDAlbum)
+		r.Get("/api/artist", s.handleNDArtists)
+		r.Get("/api/artist/{id}", s.handleNDArtist)
+		r.Get("/api/genre", s.handleNDGenres)
+		r.Get("/api/playlist", s.handleNDPlaylists)
+		r.Post("/api/playlist", s.handleNDCreatePlaylist)
+		r.Get("/api/playlist/{id}", s.handleNDPlaylist)
+		r.Put("/api/playlist/{id}", s.handleNDUpdatePlaylist)
+		r.Delete("/api/playlist/{id}", s.handleNDDeletePlaylist)
+		r.Get("/api/playlist/{id}/tracks", s.handleNDPlaylistTracks)
+		r.Post("/api/playlist/{id}/tracks", s.handleNDPlaylistAddTracks)
+		r.Delete("/api/playlist/{id}/tracks", s.handleNDPlaylistRemoveTracks)
+		r.Put("/api/playlist/{id}/tracks/{trackId}", s.handleNDPlaylistReorderTrack)
+		r.Get("/api/user", s.handleNDUsers)
+		r.Get("/api/user/{id}", s.handleNDUsers)
+		r.Get("/api/library", s.handleNDLibraries)
+		r.Get("/api/player", s.handleNDEmptyList)
+		r.Get("/api/radio", s.handleNDEmptyList)
+		r.Get("/api/tag", s.handleNDEmptyList)
+	})
+
 	r.Route("/api/v1", func(r chi.Router) {
 		// long-lived: audio, covers and live events must not hit the request timeout
 		r.Group(func(r chi.Router) {
@@ -51,6 +82,8 @@ func (s *Server) Router() http.Handler {
 			r.Get("/cover/{id}", s.handleCover)
 			r.Get("/artists/{id}/picture", s.handleArtistPicture) // the first one is looked for online
 			r.Get("/events", s.handleEvents)
+			r.Post("/upload", s.handleUploadMusic) // audio file uploads can be large
+			r.Post("/migrate/navidrome", s.handleMigrateNavidrome)
 		})
 
 		r.Group(func(r chi.Router) {
@@ -73,6 +106,13 @@ func (s *Server) Router() http.Handler {
 				r.Put("/connection", s.handleConnect)
 				r.Get("/sync", s.handleSyncStatus)
 				r.Post("/sync", s.handleSyncNow)
+				r.Get("/upload/status", s.handleUploadStatus)
+				r.Get("/sources", s.handleListSources)
+				r.Post("/sources", s.handleCreateSource)
+				r.Put("/sources/{id}", s.handleUpdateSource)
+				r.Delete("/sources/{id}", s.handleDeleteSource)
+				r.Post("/sources/{id}/scan", s.handleScanSource)
+				r.Get("/migrate/navidrome/preview", s.handleMigrateNavidromePreview)
 
 				r.Get("/home", s.handleHome)
 				r.Get("/dashboard", s.handleDashboard)

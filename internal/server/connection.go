@@ -26,10 +26,19 @@ import (
 
 // musicConn is how one request reaches the person's library.
 type musicConn struct {
-	c      *subsonic.Client
-	via    string // direct | core | bundled
-	public string // what a browser opens ("Open in Navidrome")
-	key    string // server URL + account: the index belongs to exactly this
+	c       musicClient
+	sub     *subsonic.Client // non-nil when backed by Navidrome / external Subsonic
+	native  bool
+	account string
+	via     string // native | direct | core | bundled
+	public  string // what a browser opens ("Open in Navidrome")
+	key     string // server URL + account (or "native|musicDir"): the index belongs to exactly this
+}
+
+func (s *Server) nativeAvailable() bool { return s.native != nil }
+
+func (s *Server) nativeDefault() bool {
+	return s.native != nil && s.cfg.LibraryDriver == "native"
 }
 
 // errNoMusic means the person has no working way to the music server.
@@ -94,9 +103,22 @@ func (s *Server) musicFor(ctx context.Context, u *store.User) (*musicConn, error
 	if c != nil && c.Kind == "off" {
 		return nil, &errNoMusic{"your library is switched off in Settings → Library"}
 	}
+	if (c != nil && c.Kind == "native") || (c == nil && s.nativeDefault()) {
+		if !s.nativeAvailable() {
+			return nil, &errNoMusic{"the built-in Pocket library needs MUSIC_DIR to be set"}
+		}
+		acc := firstNonEmpty(strings.TrimSpace(u.Name), u.Email)
+		return &musicConn{
+			c:       &nativeBackend{s: s, u: u, account: acc},
+			native:  true,
+			account: acc,
+			via:     "native",
+			key:     "native|" + s.native.MusicDir(),
+		}, nil
+	}
 	if c != nil && c.Kind == "bundled" || c == nil && s.bundledOn() {
 		if !s.bundledOn() {
-			return nil, &errNoMusic{"Pocket Music no longer comes with its own Navidrome here: connect your music server account in Settings → Library"}
+			return nil, &errNoMusic{"Pocket Music no longer comes with its own Navidrome here: switch to Pocket library or connect your music server in Settings → Library"}
 		}
 		return s.musicBundled(ctx, u)
 	}
@@ -113,11 +135,12 @@ func (s *Server) musicFor(ctx context.Context, u *store.User) (*musicConn, error
 		if c.ServerURL != "" {
 			public = c.ServerURL
 		}
-		return &musicConn{c: subsonic.New(base, c.Username, pw), via: "direct", public: firstNonEmpty(public, base), key: base + "|" + c.Username}, nil
+		cl := subsonic.New(base, c.Username, pw)
+		return &musicConn{c: cl, sub: cl, account: c.Username, via: "direct", public: firstNonEmpty(public, base), key: base + "|" + c.Username}, nil
 	}
 	// kind core, or nothing chosen yet: Pocket Core when the box has one
 	if !s.core.Configured() {
-		return nil, &errNoMusic{"connect your music server account in Settings → Library"}
+		return nil, &errNoMusic{"connect your music server account or switch to Pocket library in Settings → Library"}
 	}
 	cred, err := s.core.ServiceFor(ctx, u.Email, "navidrome")
 	if err != nil {
@@ -133,7 +156,8 @@ func (s *Server) musicFor(ctx context.Context, u *store.User) (*musicConn, error
 	if s.cfg.NavidromeURL != "" && cred.PublicURL != "" && strings.EqualFold(strings.TrimRight(cred.URL, "/"), strings.TrimRight(cred.PublicURL, "/")) {
 		base = s.cfg.NavidromeURL
 	}
-	return &musicConn{c: subsonic.New(base, user, pw), via: "core", public: firstNonEmpty(cred.PublicURL, s.cfg.NavidromePublicURL, cred.URL), key: strings.TrimRight(cred.URL, "/") + "|" + user}, nil
+	cl := subsonic.New(base, user, pw)
+	return &musicConn{c: cl, sub: cl, account: user, via: "core", public: firstNonEmpty(cred.PublicURL, s.cfg.NavidromePublicURL, cred.URL), key: strings.TrimRight(cred.URL, "/") + "|" + user}, nil
 }
 
 // music is musicFor for the signed-in person, writing the error itself.
@@ -169,6 +193,7 @@ func (s *Server) handleConnection(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	u := userFrom(ctx)
 	c, _ := s.store.GetConnection(ctx, u.ID)
+	uploadOK, uploadDetail := s.musicDirWritable()
 	out := map[string]any{
 		"server_url":      s.cfg.NavidromeURL != "",
 		"core":            s.coreConnected(),
@@ -176,6 +201,11 @@ func (s *Server) handleConnection(w http.ResponseWriter, r *http.Request) {
 		"sync":            s.store.Sync(ctx, u.ID),
 		"syncing":         s.isSyncing(u.ID),
 		"bundled":         s.bundledOn(),
+		"native":          s.nativeAvailable(),
+		"driver":          s.cfg.LibraryDriver,
+		"music_dir":       s.cfg.MusicDir,
+		"upload_ready":    uploadOK,
+		"upload_detail":   uploadDetail,
 	}
 	if s.bundledOn() && u.Role == "admin" {
 		// for Navidrome's own web player and settings, where its port is published
@@ -184,14 +214,17 @@ func (s *Server) handleConnection(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	mode := "core"
-	if s.bundledOn() {
+	switch {
+	case s.nativeDefault():
+		mode = "native"
+	case s.bundledOn():
 		mode = "bundled"
 	}
 	if c != nil {
 		mode = c.Kind
 		out["username"] = c.Username
 		out["custom_url"] = c.ServerURL
-	} else if !s.core.Configured() && !s.bundledOn() {
+	} else if !s.nativeDefault() && !s.core.Configured() && !s.bundledOn() {
 		mode = "direct"
 	}
 	out["mode"] = mode
@@ -211,7 +244,7 @@ func (s *Server) handleConnection(w http.ResponseWriter, r *http.Request) {
 	}
 	out["connected"] = true
 	out["via"] = mc.via
-	out["account"] = mc.c.User
+	out["account"] = mc.account
 	out["server_type"] = name
 	out["server_version"] = ver
 	out["public_url"] = mc.public
@@ -235,13 +268,17 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 	}
 	old, _ := s.store.GetConnection(ctx, u.ID)
 	switch in.Mode {
-	case "off", "core", "bundled":
+	case "off", "core", "bundled", "native":
 		if in.Mode == "core" && !s.core.Configured() {
 			writeErr(w, http.StatusBadRequest, "there is no Pocket Core on this box")
 			return
 		}
 		if in.Mode == "bundled" && !s.bundledOn() {
 			writeErr(w, http.StatusBadRequest, "Pocket Music did not come with its own Navidrome here")
+			return
+		}
+		if in.Mode == "native" && !s.nativeAvailable() {
+			writeErr(w, http.StatusBadRequest, "the built-in Pocket library needs MUSIC_DIR to be set")
 			return
 		}
 		if err := s.store.SaveConnection(ctx, &store.Connection{UserID: u.ID, Kind: in.Mode}); err != nil {
@@ -286,7 +323,7 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	default:
-		writeErr(w, http.StatusBadRequest, "mode is direct, core, bundled or off")
+		writeErr(w, http.StatusBadRequest, "mode is native, direct, core, bundled or off")
 		return
 	}
 	// a different account means a different library: rebuild the index
